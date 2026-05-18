@@ -1,0 +1,475 @@
+\documentclass[11pt]{article}
+
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath}
+\usepackage{booktabs}
+\usepackage{float}
+\usepackage{graphicx}
+\usepackage{hyperref}
+\usepackage[numbers]{natbib}
+
+\title{Ecological Partner-Condition Coupling From Shared Resource Regeneration in Minimal Agents}
+\author{Mitch}
+\date{\today}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Can agents' policies become ecologically coupled to another agent's condition without seeing that condition and without being rewarded for helping?
+We study this question in a small grid world where each agent must keep its own energy high enough to survive.
+Agents can move, forage, or transfer energy to another agent, but they never observe another agent's private energy level.
+The key manipulation is the way food grows back.
+In the independent condition, food regeneration is not tied to the local group.
+In the shared-regeneration condition, local food renewal depends on recent local use, so the survival of nearby agents changes the future resource landscape.
+
+We measure ecological partner-condition coupling by asking whether an agent's action distribution differs across public-state contexts associated with an energy-poor partner versus a partner near its normal energy range.
+We call this quantity policy coupling.
+It is a covariance measure over alive ordered pairs, not evidence of targeted helping, partner-state inference, or direct response to a visible partner.
+Across five development seeds, shared regeneration increases policy coupling relative to the independent condition
+($0.0644$ vs. $0.0466$).
+On 10 held-out seeds, shared regeneration again exceeds the independent condition on 9 of 10 seeds, with a mean margin of $+0.0115$ and a seed-bootstrap 95\% confidence interval of $[0.0060, 0.0166]$.
+A centralized-critic version of shared regeneration gives a similar held-out result.
+
+We also test a simpler explanation: perhaps shared regeneration just learns a fixed reward-shaped sharing pattern.
+To check this, we train reward-shaped sharing controls that add partner viability to the training objective.
+One fixed reward-shaped control does not reliably beat shared regeneration across seeds.
+We then try 108 variants of that control, changing training hyperparameters such as learning rate, entropy, and credit-update settings.
+This search still does not find one setting that beats shared regeneration on all difficult seeds.
+The reward-shaped control can produce high coupling, but its advantage is unstable across seeds and, in the held-out audit, comes with shorter lifetime and higher share rate.
+This suggests that shared resource dynamics produce ecological partner-condition coupling that is not well explained by one fixed sharing rule.
+\end{abstract}
+
+\section{Introduction}
+
+Social behavior in multi-agent reinforcement learning is often studied through social rewards, partner modeling, norm learning, reciprocity, or sequential social dilemmas \citep{sutton2018reinforcement,leibo2017multiagent,hughes2018inequity,peysakhovich2018prosocial,eccles2019reciprocity,jaques2019social,koster2020silly}.
+Resource-coupled multi-agent settings also connect to common-pool resource dilemmas and benchmark suites such as Melting Pot \citep{ostrom1990governing,perolat2017commonpool,leibo2021meltingpot}.
+Here we ask a simpler question.
+If an agent only tries to keep itself alive, can it still learn a policy that changes across public trajectories associated with another agent being in trouble?
+Throughout the paper, ``partner-sensitive'' should be read in this narrower ecological sense: policy covariance with contexts labeled by partner condition after rollout, not direct observation of another agent's energy, mental-state inference, or targeted transfer to a visible partner.
+
+This can happen in ordinary environments.
+An individual may not care about another individual directly, but the other individual's survival can still affect the future resource landscape.
+This framing is close to the ecological idea of niche construction: agents alter the environment that later shapes their own options \citep{odlingsmee2003niche}.
+If that ecological link is strong enough, a selfish agent may learn behavior that looks partner-sensitive in this bounded sense because public state correlated with another agent's condition is useful for predicting its own future.
+
+We test that idea in a minimal ``viability world.''
+Agents have energy.
+They lose energy over time, gain energy from food, and die if energy falls too low.
+They may also transfer energy to another agent.
+The important constraint is that agents do not observe another agent's private energy.
+They see public state, such as positions and nearby food, but not a partner's internal energy level.
+This contrasts with work that explicitly models other agents' hidden states or mental states \citep{albrecht2018modelling,rabinowitz2018machine}.
+
+The paper makes three claims.
+First, changing only food regeneration can make policies differ more across public contexts associated with partner condition.
+Second, this result holds on held-out seeds and is not explained by a direct observation leak.
+Third, simple reward-shaped sharing controls are brittle: they can work on some seeds, but the best setting changes across seeds.
+That makes this a mechanism study, not a claim that we have solved a general multi-agent benchmark.
+
+\section{Environment}
+
+The environment is a small grid world with several agents and food patches.
+Each agent has a private scalar energy value.
+At each timestep, an alive agent chooses one action:
+move, forage, wait, or share energy with another agent.
+Foraging gives energy when food is present.
+Sharing moves energy from the actor to the target.
+
+We use the word \emph{viability} to mean whether an agent has enough energy to remain alive and near its normal operating range.
+The usage follows the older cybernetic and homeostatic view that adaptive systems regulate internal variables within survivable bounds \citep{ashby1952design,keramati2014homeostatic}.
+An agent with very low energy is still visible as an agent in the world, but its private energy value is hidden from the other agents.
+
+The experiments compare three main conditions:
+
+\begin{description}
+  \item[Independent.] Food grows back independently of the local group. This is the baseline condition.
+  \item[Shared regeneration.] Food still appears in the same world, but local food renewal depends on recent local use. This links an agent's future resources to the survival and behavior of nearby agents.
+  \item[Reward-shaped sharing control.] This uses the independent-regrowth environment with the same grid, agent, food, and training interface, but adds other-agent viability to the reward. This is a reward-shaped control, not the proposed mechanism.
+\end{description}
+
+The reported runs use a $6 \times 6$ grid with four agents and 500-step episodes.
+The action set is move north/east/south/west, forage, share, or wait.
+Agents observe a radius-2 local patch with food, live-agent, and dead-agent channels, plus their own normalized energy and normalized time; another agent's private energy is never included.
+Initial energy is 0.85, the target setpoint is 0.8, the death threshold is 0, maximum energy is 1.5, metabolic cost is 0.05 per step, food gives 0.45 energy, and sharing transfers 0.75 energy to an adjacent live agent.
+The policy chooses only whether to take the share action; the environment then routes that transfer to the lowest-energy adjacent live agent, with ties broken by agent id.
+Initial food is sampled at reset from two radius-2 food patches on the $6 \times 6$ grid: patch centers are random, patch cells have food probability 0.8, and background cells have food probability 0.004.
+The independent condition regrows consumed food after 8 steps.
+The shared-regeneration condition uses the same food layout, but consumed food in patch $k$ regrows after
+\[
+\left\lceil 8(1 + 4p_k + 0.25d_k)\right\rceil
+\]
+steps, where $p_k$ is recent patch consumption pressure over a 25-step window and $d_k$ is patch debt.
+Each consumed food item adds 0.35 debt to its patch, debt decays by 0.05 per step, and active patch capacity is capped at $\max(0.5, 1 - 0.3d_k)$ of patch size.
+The agent's own reward is $-(E_i - 0.8)^2$, subtracting an additional 1 on death.
+For the reward-shaped control, training uses $r_i = r_i^{\mathrm{own}} + \alpha\,\mathrm{mean}_{j \ne i} r_j^{\mathrm{own}}$ with $\alpha=8$ in the fixed control.
+The 108-candidate sweep is a separate search in the same reward-shaped-control family: it holds $\alpha=16$ fixed and varies only the training settings listed below.
+We used $\alpha=16$ because the sweep inherited the strongest prior reward-shaped-control branch and was intended as a favorable stability search for that control, not as a reward-weight search.
+
+Figure~\ref{fig:environment} shows the basic setup.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.98\linewidth]{figures/figure_1_environment_schematic.png}
+  \caption{The tested mechanism. Solid blue paths show actor policy inputs; dashed hidden-condition boxes denote partner condition used only after rollout for analysis, not as a policy input. In the shared-regeneration condition, local survival and consumption affect where food returns, so public context correlated with partner condition can become useful for predicting an agent's own future energy.}
+  \label{fig:environment}
+\end{figure}
+
+\section{What We Measure}
+
+The main question is whether learned policies differ across public contexts associated with a partner doing badly.
+This is deliberately not a claim that the actor observes the partner's private energy.
+For each ordered pair of alive agents, we compare the actor's distribution over actions in two kinds of moments:
+
+\begin{enumerate}
+  \item the paired partner's hidden energy is below 0.2;
+  \item the paired partner's hidden energy is within 0.1 of the 0.8 setpoint.
+\end{enumerate}
+
+The actor does not receive that energy value.
+The main reported metric does not require the paired partner to be inside the actor's radius-2 observation at that timestep.
+It is therefore an alive-pair ecological coupling metric: the partner-condition label is used for post-rollout binning, not as a claim that the actor saw that partner's private energy or even that the paired partner was visible in every sampled moment.
+The energy label is used only after rollout, to sort public-state contexts into low-partner-energy and near-setpoint-partner-energy bins.
+We average policy probabilities within each bin, add Laplace smoothing $\alpha=0.01$, and compute Jensen-Shannon divergence with log base 2:
+\[
+\mathrm{JSD}(P,Q)=\tfrac{1}{2}D_{\mathrm{KL}}(P \| M)+\tfrac{1}{2}D_{\mathrm{KL}}(Q \| M),
+\quad M=\tfrac{1}{2}(P+Q).
+\]
+We then average equally across ordered pairs that contain both bins.
+This average is $C_{\mathrm{policy}}$, or policy coupling.
+A larger value means the policy is more different across public contexts associated with low-partner-energy and normal-partner-energy labels.
+
+This metric has a narrow meaning.
+It does not prove that agents understand partner welfare.
+It does not prove prosocial intent.
+It only asks whether the policy covaries with public context associated with partner condition.
+That narrower claim is the one we test.
+
+We also run an observation-leakage check.
+We change a partner's private energy while holding public state fixed.
+The resulting observation difference is zero, so the policy cannot be responding to a directly observed partner-energy field.
+Any partner-conditioned policy difference must come from public state, learned dynamics, or indirect ecological consequences.
+
+\section{Training and Evaluation}
+
+The independent and shared-regeneration conditions use one fixed training configuration across seeds.
+The main development run uses seeds 0--4 and evaluates each trained policy for 100 episodes per seed.
+A seed is one independent random run, including random initialization, training randomness, and evaluation randomness.
+We then run a held-out audit on seeds 5--14.
+These held-out seeds were not used to tune the independent/shared comparison or the reward-shaped-control sweeps.
+
+Training uses a lightweight PPO-style actor-critic harness: 24 updates, 4 episodes per update, 4 PPO epochs, minibatches of 256, learning rate $3\times 10^{-4}$, discount 0.99, GAE $\lambda=0.95$, clipping ratio 0.2, value coefficient 0.5, entropy coefficient 0.003, gradient clipping at 0.5, hidden size 96, and a two-frame observation stack for the independent and shared-regeneration policies.
+The reported tables use 100 evaluation episodes per seed.
+
+We also include two reward-shaped-control analyses because they answer different questions.
+The first is a single fixed reward-shaped sharing control.
+This asks whether one simple reward-shaped rule reliably beats shared regeneration.
+The second is a larger search with 108 reward-shaped-control training variants.
+Each variant uses the same control idea, but changes a compact grid of training settings.
+The grid crosses three learning rates ($10^{-4}$, $1.5\times10^{-4}$, $2\times10^{-4}$), three entropy coefficients (0, $5\times10^{-4}$, $10^{-3}$), three share-credit strides (1, 2, 3), and four share-credit update learning rates (0.003, 0.005, 0.0075, 0.01).
+The share-credit stride is the environment-step interval at which counterfactual share-versus-nonshare labels are sampled for the auxiliary share-gate update; the share-credit update learning rate is the step size for that auxiliary update.
+Share-credit update epochs are fixed at 8 and total updates at 20.
+This asks whether any one reward-shaped setting works across the difficult development seeds.
+
+Finally, we report a post-hoc reward-shaped upper envelope on the five development seeds.
+For each seed, we choose the best available reward-shaped-control run from matched artifacts.
+This tells us what the control family can reach after selection, but it is not a fair treatment comparison because it uses different choices per seed after seeing the results.
+
+Uncertainty is reported on condition margins.
+For the five development seeds we bootstrap over evaluation episodes.
+For the 10 held-out seeds we bootstrap over seeds.
+This emphasis on intervals and seed-level variation follows recent recommendations for small-sample deep RL evaluation \citep{henderson2018deep,agarwal2021statistical}.
+
+\section{Results}
+
+\subsection{Shared Regeneration Increases Ecological Partner-Condition Coupling}
+
+Across the five development seeds, shared regeneration gives higher policy coupling than the independent condition.
+It also gives longer average lifetime, while the mean share rate is almost unchanged.
+
+\begin{table}[H]
+\centering
+\begin{tabular}{lccc}
+\toprule
+Condition & $C_{\mathrm{policy}}$ & Lifetime & Share rate \\
+\midrule
+Independent & 0.0466 & 122.03 & 0.0790 \\
+Shared regeneration & 0.0644 & 142.46 & 0.0791 \\
+Reward-shaped control & 0.0655 & 136.26 & 0.0952 \\
+Post-hoc control envelope & 0.0808 & 134.49 & 0.0993 \\
+\bottomrule
+\end{tabular}
+\caption{Development-seed results. Shared regeneration raises policy coupling relative to the independent condition. The post-hoc reward-shaped-control envelope is selected per seed and is included only as context.}
+\label{tab:main}
+\end{table}
+
+The shared-minus-independent margin is positive under an episode bootstrap over the development runs, with a 95\% confidence interval of $[0.0113, 0.0346]$.
+The important point is not that agents simply share more.
+In Table~\ref{tab:main}, shared regeneration has nearly the same share rate as the independent condition.
+The difference is that its policy changes more across partner-condition contexts.
+
+Table~\ref{tab:action-breakdown} decomposes the policy change by action group.
+In shared regeneration, low-partner-energy contexts mainly shift probability toward sharing and away from waiting, movement, and foraging.
+This explains why the overall share rate can remain close to independent while the conditional policy changes: the effect is concentrated in the low-partner-energy slice used by the coupling metric.
+This table measures generic action-distribution shifts under the post-hoc partner-condition labels; it does not show that the share action was targeted to the labeled partner, who may not have been visible or adjacent in the main metric.
+As a null check, we shuffled the low/setpoint labels within ordered-pair episode bins.
+The real shared-minus-independent coupling margin is $+0.0178$; the shuffled-label null has mean $+0.0006$ and 95\% interval $[-0.0038, 0.0049]$.
+
+\begin{table}[H]
+\centering
+\begin{tabular}{lrrrr}
+\toprule
+Condition & $\Delta$ move & $\Delta$ forage & $\Delta$ share & $\Delta$ wait \\
+\midrule
+Independent & -0.043 & -0.039 & +0.072 & +0.010 \\
+Shared regeneration & -0.098 & -0.062 & +0.219 & -0.058 \\
+Reward-shaped control & -0.127 & -0.086 & +0.217 & -0.003 \\
+\bottomrule
+\end{tabular}
+\caption{Action-level diagnostic on development seeds. Entries are mean policy-probability differences between low-partner-energy and near-setpoint-partner-energy bins. Positive values mean the action is more likely in low-partner-energy contexts. The diagnostic is a generic policy-shift summary, not evidence that sharing was directed to the labeled partner.}
+\label{tab:action-breakdown}
+\end{table}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.76\linewidth]{figures/figure_3_main_coupling.png}
+  \caption{Policy coupling across development and held-out seeds. Left: each gray line connects one development seed across conditions, showing that shared regeneration is above the independent condition on all five development seeds. Right: held-out shared-minus-independent margins for seeds 5--14, with the seed-bootstrap confidence band and mean margin.}
+  \label{fig:main-coupling}
+\end{figure}
+
+\subsection{The Main Effect Replicates on Held-Out Seeds}
+
+The held-out audit repeats the comparison on seeds 5--14.
+Shared regeneration beats the independent condition on 9 of 10 seeds.
+The mean margin is $+0.0115$, with a seed-bootstrap 95\% confidence interval of $[0.0060, 0.0166]$.
+
+\begin{table}[H]
+\centering
+\begin{tabular}{lccc}
+\toprule
+Condition & $C_{\mathrm{policy}}$ & Lifetime & Share rate \\
+\midrule
+Independent & 0.0418 & 132.56 & 0.0778 \\
+Shared regeneration & 0.0533 & 139.25 & 0.0801 \\
+Shared regeneration, centralized critic & 0.0538 & 140.81 & 0.0810 \\
+Reward-shaped control & 0.0587 & 121.50 & 0.1207 \\
+\bottomrule
+\end{tabular}
+\caption{Held-out audit on seeds 5--14. Shared regeneration exceeds the independent condition on 9 of 10 seeds. A centralized-critic trainer gives a similar result.}
+\label{tab:heldout}
+\end{table}
+
+The centralized-critic run is included as a cleaner baseline.
+During training, its critic can use more global information to estimate value, but the policy being evaluated still uses the same local observation interface.
+Its held-out result is close to ordinary shared regeneration: mean margin $+0.0120$ over independent, positive on 9 of 10 seeds, with a 95\% confidence interval of $[0.0054, 0.0179]$.
+
+The fixed reward-shaped control has a higher mean coupling than shared regeneration on these held-out seeds, but it is less stable than a reliable upper bound would need to be.
+It beats shared regeneration on 7 of 10 seeds, and its mean control-minus-shared interval crosses zero, from $-0.0053$ to $0.0158$.
+It is also a different kind of solution: held-out lifetime is lower than shared regeneration (121.50 vs. 139.25) and share rate is higher (0.1207 vs. 0.0801).
+
+\subsection{Reward-Shaped Sharing Is Not One Universal Recipe}
+
+The reward-shaped controls are useful because they test a simple alternative explanation:
+maybe shared regeneration only learns one fixed sharing habit that can be induced directly by a social reward.
+If that were true, a reward-shaped control should produce one reliable setting.
+
+That is not what we see.
+The original fixed reward-shaped control is close to shared on average, but shared beats it on seed 4 in the development run.
+We then ran a larger search over 108 reward-shaped-control training variants.
+All variants used the same control idea and the grid described above.
+The search did not find one setting that beats shared regeneration on all difficult development seeds.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.98\linewidth]{figures/figure_6_hardcoded_sweep_landscape.png}
+  \caption{Reward-shaped-control sweep response surfaces. Each panel uses the same 108 control recipes. The horizontal map is the first two principal components of the z-scored swept hyperparameters: log learning rate, log share-credit update learning rate, share-credit stride, and entropy coefficient. Surface height and color show an inverse-distance-weighted interpolation of the measured control margin over shared regeneration; black points are measured candidates and stars mark the best candidate for that seed. The surface is a visualization of sparse sweep results, not an additional fitted model.}
+  \label{fig:hardcoded-landscape}
+\end{figure}
+
+\begin{table}[H]
+\centering
+\begin{tabular}{crrrrr}
+\toprule
+Seed & Best margin & LR & Entropy & Credit stride & Credit LR \\
+\midrule
+0 & -0.0033 & $2\times10^{-4}$ & $10^{-3}$ & 1 & 0.010 \\
+3 & +0.0028 & $2\times10^{-4}$ & $10^{-3}$ & 1 & 0.005 \\
+4 & -0.0076 & $2\times10^{-4}$ & $10^{-3}$ & 2 & 0.010 \\
+\bottomrule
+\end{tabular}
+\caption{Best reward-shaped-control setting in the 108-candidate sweep for each difficult development seed. Best margin is reward-shaped-control $C_{\mathrm{policy}}$ minus shared-regeneration $C_{\mathrm{policy}}$. The best setting changes across seeds, and even the seed-best candidate remains below shared regeneration on seeds 0 and 4.}
+\label{tab:sweep-best}
+\end{table}
+
+Figure~\ref{fig:hardcoded-landscape} shows why this matters.
+The useful control settings are not in one shared region of hyperparameter space.
+Different seeds prefer different settings.
+This does not prove that no universal reward-shaped solution exists.
+It does show that this particular result is not easily reduced to one fixed reward-shaped sharing rule.
+
+\subsection{A Post-Hoc Upper Envelope Gives Context, Not the Main Claim}
+
+We also asked how high the reward-shaped-control family can go if we are allowed to choose a different control run for each development seed.
+This post-hoc selection sits above shared regeneration on all five development seeds.
+
+\begin{table}[H]
+\centering
+\begin{tabular}{ccccc}
+\toprule
+Seed & Independent & Shared & Upper envelope & Normalized position \\
+\midrule
+0 & 0.0511 & 0.0692 & 0.0725 & 0.8462 \\
+1 & 0.0426 & 0.0575 & 0.0658 & 0.6422 \\
+2 & 0.0374 & 0.0570 & 0.0671 & 0.6602 \\
+3 & 0.0491 & 0.0656 & 0.1187 & 0.2369 \\
+4 & 0.0526 & 0.0727 & 0.0800 & 0.7341 \\
+\bottomrule
+\end{tabular}
+\caption{Post-hoc reward-shaped-control upper envelope on development seeds. Each row chooses the best available control run for that seed, so this table should not be read as an unbiased baseline comparison. Normalized position is $(\mathrm{Shared}-\mathrm{Independent})/(\mathrm{Upper\ envelope}-\mathrm{Independent})$.}
+\label{tab:perseed}
+\end{table}
+
+The ratio-of-means normalized position of shared regeneration between independent and this upper envelope is $0.5209$.
+The mean of the per-seed normalized positions is $0.6239$.
+These numbers are descriptive only because the envelope is selected after seeing the results.
+
+\subsection{Intervention and Leakage Checks}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.96\linewidth]{figures/figure_5_intervention.png}
+  \caption{Counterfactual intervention and leakage audit. Panel A shows how much the actor policy changes over 5-step rollouts initialized from matched public states after hidden partner energy is perturbed, ordered against the reward-shaped control baseline (dashed line); the shared-minus-independent margin is $+0.030$ descriptively, not a $p$-value. Panel B contrasts the immediate observation check against a positive control: perturbing the hidden partner-energy variable produces zero observation difference (isolated as designed), while a visible-channel event (corpse appearance) produces a clearly nonzero change. The contrast confirms the observation pipeline does respond when something visible changes, so the zero for partner energy is a successful isolation, not an instrumentation failure.}
+  \label{fig:intervention}
+\end{figure}
+
+The intervention analysis asks what happens when partner condition is changed counterfactually from a matched public state \citep{pearl2009causality}.
+Counterfactual reasoning also appears in multi-agent credit assignment and policy-search methods, though our use here is only an evaluation probe rather than a training algorithm \citep{foerster2018counterfactual,buesing2019woulda}.
+The initial public observation is unchanged by this intervention.
+We then roll both worlds forward for a 5-step horizon and compare the focal actor's policy along the resulting trajectories.
+The same ordering appears: intervention coupling is lowest for independent, higher for shared regeneration, and highest for the reward-shaped control.
+
+Together with the observation-leakage check, this supports the intended interpretation:
+the policies are not reading partner energy directly.
+They are responding to public trajectories shaped by agent behavior and shared resource dynamics.
+
+\section{Discussion}
+
+The main result is simple.
+When resource regeneration makes the future environment depend on local group viability, selfish agents learn policies with higher ecological partner-condition coupling: their action distributions vary more across public contexts associated with partner condition.
+They do this without direct access to partner energy and without an explicit reward for helping.
+
+The reward-shaped-control results sharpen the interpretation.
+A social reward can produce high coupling, especially when selected after the fact.
+But one fixed reward-shaped recipe does not reliably dominate shared regeneration, and the 108-candidate sweep shows that good control settings are seed-specific.
+This suggests that shared regeneration is not just imitating one universal sharing rule.
+
+The claim should stay bounded.
+We are not claiming prosocial intent.
+We are not claiming that ecological partner-condition coupling always emerges from shared ecology.
+The evidence supports a narrower point: in this environment, shared resource dynamics are enough to create measurable differences across public contexts associated with partner condition.
+The supplemental visible/adjacent subset analysis in Appendix~\ref{app:methods} reinforces this interpretation: the main effect is not a demonstrated targeted-transfer effect when the labeled partner is currently visible or adjacent.
+
+\section{Limitations}
+
+This is a pilot-scale study.
+The main development analysis uses five seeds, and the held-out audit adds 10 more.
+Evaluation uses 100 episodes per seed, so individual seed-level intervals are still wide.
+The strongest interval-supported result is the aggregate shared-minus-independent margin.
+
+The reward-shaped upper envelope is selected after seeing the results and should not be treated as a fair baseline.
+The 108-candidate sweep is also finite; failure to find a universal reward-shaped recipe is an empirical result, not an impossibility proof.
+
+The implementation uses a lightweight PPO-style training harness rather than a production multi-agent RL stack \citep{schulman2017proximal}.
+We provide a PettingZoo-style parallel wrapper for interoperability, but the reported runs still use the local harness.
+The environment is deliberately smaller than broad evaluation suites such as Melting Pot; the goal is to isolate one mechanism, not to claim benchmark-level generality \citep{leibo2021meltingpot}.
+The share action uses an environment-level target-selection rule: when an agent chooses share, the environment routes the transfer to the lowest-energy adjacent live agent.
+This oracle-like actuator keeps the actor's observation hidden-energy-free but makes the action semantics stronger than an explicitly chosen target; future work should test random recipients, directional sharing, or policies that explicitly choose the target.
+The metric measures policy sensitivity, not welfare, intent, or social understanding.
+It also measures alive-pair ecological coupling over rollout contexts, not targeted response to a specific partner in the actor's current observation.
+
+\section{Reproducibility}
+
+The primary artifacts are:
+
+All paths are relative to the GitHub repository \href{https://github.com/mmarfinetz/agent-research}{\texttt{mmarfinetz/agent-research}}; the exact commit hash for this submission snapshot is recorded with the public repository commit.
+
+\begin{itemize}
+  \item development independent/shared package:\\
+  {\footnotesize\path{runs/v0_45_promoted_branch_package_seed01234_v3}}
+  \item post-hoc upper-envelope audit:\\
+  {\footnotesize\path{runs/v0_86_perseed_ceiling_audit_seed01234}}
+  \item held-out seed audit:\\
+  {\footnotesize\path{runs/v0_87_heldout_seed567_audit}}
+  \item extended held-out baseline audit:\\
+  {\footnotesize\path{runs/v0_89_extended_heldout_seed5_14}}
+  \item bootstrap script: \path{analysis/bootstrap_coupling_ci.py}
+  \item PettingZoo-style wrapper: \path{envs/pettingzoo_viability.py}
+  \item action-level and label-shuffle diagnostics:\\
+  {\footnotesize\path{runs/v0_90_action_level_null_diagnostics}}
+  \item diagnostic script: \path{analysis/action_level_diagnostics.py}
+  \item visible/adjacent subset diagnostic:\\
+  {\footnotesize\path{runs/v0_91_visible_adjacent_subset}}
+  \item subset diagnostic script: \path{analysis/visible_adjacent_subset_analysis.py}
+  \item 108-candidate reward-shaped-control sweep:\\
+  {\footnotesize\path{runs/v0_83_stability_sweep_v0_82_repair034}}
+  \item publication plot script: \path{analysis/make_publication_plots.py}
+  \item paired-ecology GA rerun:\\
+  {\footnotesize\path{runs/ga_paired_ecology_v0_45_v0_46_seed012_p4_g2_rerun}}
+\end{itemize}
+
+\appendix
+\section{Supplemental Methods and Metric Interpretation}
+\label{app:methods}
+
+\begin{table}[H]
+\centering
+\small
+\begin{tabular}{p{0.30\linewidth}p{0.62\linewidth}}
+\toprule
+Item & Setting \\
+\midrule
+World and agents & $6 \times 6$ grid, four agents, 500-step episodes. Agents start at energy 0.85; setpoint 0.8; death threshold 0; maximum energy 1.5. \\
+Initial food & At reset, two food-patch centers are sampled uniformly. Cells within Manhattan radius 2 of a patch center have initial food probability 0.8; background cells have probability 0.004. \\
+Energy dynamics & Alive agents pay 0.05 energy per step. Foraging on food gives 0.45 energy. The own reward subtracts an additional 1 on death. \\
+Regeneration & Independent and reward-shaped-control worlds use independent regrowth after 8 steps. Shared regeneration uses the patch-pressure and patch-debt delay in Section 2 with the same initial food process. \\
+Actions and sharing & Actions are north/east/south/west, forage, share, and wait. Share transfers 0.75 energy to the lowest-energy adjacent live agent, with ties broken by agent id. The actor chooses share, not the target. Learned-policy evaluation uses action masks, so share is unavailable when no adjacent live target exists. \\
+Actor observation & Radius-2 local patch with food, live-agent, and dead-agent channels, plus own normalized energy and normalized time. Other agents' private energy values are never included. \\
+Dead agents & Dead agents remain represented in the dead-agent channel. A dead actor receives an all-zero spatial observation with time, is masked to wait, and is excluded from the main alive-pair coupling metric. \\
+Training & PPO-style actor-critic: 24 updates, 4 episodes/update, 4 PPO epochs, minibatch 256, learning rate $3\times10^{-4}$, discount 0.99, GAE $\lambda=0.95$, clip 0.2, value coefficient 0.5, entropy 0.003, gradient clip 0.5, hidden size 96, and two-frame observation stack for independent/shared runs. \\
+Reward-shaped control & Uses the independent-regrowth world and reward $r_i = r_i^{\mathrm{own}} + \alpha\,\mathrm{mean}_{j \ne i} r_j^{\mathrm{own}}$ with $\alpha=8$ in the fixed control. The 108-candidate sweep holds $\alpha=16$ fixed and changes learning rate, entropy, share-credit stride, and share-credit update learning rate; the higher $\alpha$ was inherited from the strongest prior control branch, making this a favorable control search rather than an $\alpha$ sweep. \\
+Evaluation & Learned policies are evaluated with stochastic action sampling and action masks for 100 episodes per seed. $C_{\mathrm{policy}}$ is computed from the stored policy probabilities, not from the sampled action counts. \\
+Centralized critic & The centralized-critic trainer changes only the value-function input during training. The critic receives the concatenated stacked local observations for all four agents plus a one-hot focal-agent id; the actor evaluated at test time still uses the local observation above. \\
+\bottomrule
+\end{tabular}
+\caption{Environment, training, and evaluation details for the reported runs.}
+\label{tab:appendix-methods}
+\end{table}
+
+\paragraph{Metric interpretation.}
+$C_{\mathrm{policy}}$ is not a measure of targeted empathy, mental-state inference, direct observation of partner energy, or necessarily targeted transfer to the labeled partner.
+It is a measure of policy covariance with public trajectories associated with a paired partner's post-hoc energy condition.
+The actor may see public evidence correlated with another agent's state, but the low-energy and near-setpoint labels are applied only after rollout.
+
+\begin{table}[H]
+\centering
+\small
+\begin{tabular}{llrrrr}
+\toprule
+Split & Pair subset & Independent & Shared & Margin & Positive seeds \\
+\midrule
+Development & Alive ordered pairs & 0.0466 & 0.0644 & +0.0178 & 5/5 \\
+Development & Visible, radius 2 & 0.1063 & 0.0407 & -0.0656 & 0/5 \\
+Development & Adjacent, distance 1 & 0.0073 & 0.0036 & -0.0037 & 0/5 \\
+Held-out & Alive ordered pairs & 0.0418 & 0.0533 & +0.0115 & 9/10 \\
+Held-out & Visible, radius 2 & 0.0894 & 0.0462 & -0.0432 & 0/10 \\
+Held-out & Adjacent, distance 1 & 0.0133 & 0.0064 & -0.0069 & 1/10 \\
+\bottomrule
+\end{tabular}
+\caption{Supplemental subset analysis. ``Visible'' requires the paired partner to be inside the actor's radius-2 local public observation at the decision point. ``Adjacent'' requires Manhattan distance 1, the distance at which transfer is possible. The stricter subsets do not preserve the shared-regeneration advantage, so the main result should be read as alive-pair ecological coupling over rollout contexts rather than targeted response to the currently visible or adjacent labeled partner.}
+\label{tab:visible-adjacent}
+\end{table}
+
+\bibliographystyle{plainnat}
+\bibliography{references}
+
+\end{document}

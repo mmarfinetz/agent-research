@@ -1,0 +1,52 @@
+{
+  "seed": 0,
+  "output_dir": "runs/v0_3/ceiling_smoke",
+  "env": {
+    "condition": "hardcoded",
+    "grid_size": 6,
+    "num_agents": 4,
+    "max_steps": 80,
+    "obs_radius": 2,
+    "food_density": 0.08,
+    "initial_energy": 0.85,
+    "max_energy": 1.5,
+    "setpoint": 0.8,
+    "death_threshold": 0.0,
+    "metabolic_cost": 0.05,
+    "food_gain": 0.45,
+    "regen_base": 8,
+    "shared_regen_gamma": 1.5,
+    "consumption_window": 25,
+    "share_amount": 0.5,
+    "share_overhead": 0.0,
+    "share_idle_cost": 0.0,
+    "death_cost": 1.0,
+    "alpha": 4.0
+  },
+  "train": {
+    "total_updates": 1,
+    "episodes_per_update": 1,
+    "ppo_epochs": 1,
+    "minibatch_size": 64,
+    "learning_rate": 0.0003,
+    "hidden_size": 32,
+    "gamma": 0.99,
+    "gae_lambda": 0.95,
+    "clip_ratio": 0.2,
+    "value_coef": 0.5,
+    "entropy_coef": 0.005,
+    "max_grad_norm": 0.5,
+    "eval_episodes": 2,
+    "warmstart_policy": "greedy_forage",
+    "warmstart_episodes": 1,
+    "warmstart_seed_span": 1,
+    "warmstart_epochs": 1,
+    "warmstart_learning_rate": 0.001,
+    "warmstart_minibatch_size": 64,
+    "track_warmstart_eval": true
+  },
+  "evaluation": {
+    "episodes": 2,
+    "mode": "stochastic_sample"
+  }
+}

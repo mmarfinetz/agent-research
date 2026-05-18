@@ -1,0 +1,16 @@
+runs/
+.matplotlib-cache/
+.pytest_cache/
+__pycache__/
+*.py[cod]
+
+# LaTeX build intermediates
+paper_arxiv/*.aux
+paper_arxiv/*.bbl
+paper_arxiv/*.blg
+paper_arxiv/*.fdb_latexmk
+paper_arxiv/*.fls
+paper_arxiv/*.log
+paper_arxiv/*.out
+paper_arxiv/*.synctex.gz
+paper_arxiv/*_source.tar.gz
