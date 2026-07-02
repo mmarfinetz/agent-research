@@ -364,6 +364,7 @@ class ViabilityWorldMinimal:
         alive_before = np.array([agent.alive for agent in self.agents], dtype=bool)
         positions_before = [agent.position for agent in self.agents]
         energies_before = [float(agent.energy) for agent in self.agents]
+        food_active_before = self.food_active.copy()
 
         for agent in self.agents:
             if agent.alive:
@@ -449,6 +450,7 @@ class ViabilityWorldMinimal:
             positions_before=positions_before,
             energies_before=energies_before,
             alive_before=alive_before,
+            food_active_before=food_active_before,
         )
         self.history.append(deepcopy(self.last_info))
         return self.get_observations(), rewards, done, deepcopy(self.last_info)
@@ -669,6 +671,7 @@ class ViabilityWorldMinimal:
         positions_before: Optional[Sequence[Tuple[int, int]]] = None,
         energies_before: Optional[Sequence[float]] = None,
         alive_before: Optional[np.ndarray] = None,
+        food_active_before: Optional[np.ndarray] = None,
     ) -> Dict[str, object]:
         return {
             "episode_id": self._episode_id,
@@ -697,6 +700,7 @@ class ViabilityWorldMinimal:
             "positions_before": list(positions_before or [agent.position for agent in self.agents]),
             "energies_before": [float(value) for value in (energies_before or [agent.energy for agent in self.agents])],
             "alive_before": [bool(flag) for flag in (alive_before if alive_before is not None else np.ones(self.num_agents))],
+            "food_active_before": (food_active_before if food_active_before is not None else self.food_active).copy(),
         }
 
     def pairwise_records(self, seed: int) -> List[Dict[str, object]]:

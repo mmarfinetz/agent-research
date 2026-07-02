@@ -146,6 +146,29 @@ def select_actions(
     )
 
 
+def _local_food_count(
+    food_grid: Optional[np.ndarray],
+    position: Tuple[int, int],
+    obs_radius: int,
+    grid_size: int,
+) -> float:
+    """Active food in the actor's radius-`obs_radius` observation window.
+
+    Mirrors the food channel window built in ViabilityWorldMinimal._build_observation,
+    so this matches the local food the actor actually observed at its pre-step position.
+    """
+    if food_grid is None:
+        return float("nan")
+    ax, ay = int(position[0]), int(position[1])
+    total = 0.0
+    for dx in range(-obs_radius, obs_radius + 1):
+        for dy in range(-obs_radius, obs_radius + 1):
+            gx, gy = ax + dx, ay + dy
+            if 0 <= gx < grid_size and 0 <= gy < grid_size:
+                total += float(food_grid[gx, gy])
+    return total
+
+
 def _pairwise_rows(
     env: ViabilityWorldMinimal,
     info: Dict[str, object],
@@ -157,6 +180,11 @@ def _pairwise_rows(
     positions_before = [tuple(position) for position in info["positions_before"]]
     energies_before = [float(value) for value in info["energies_before"]]
     alive_before = [bool(flag) for flag in info["alive_before"]]
+    food_active_before = info.get("food_active_before")
+    local_food = [
+        _local_food_count(food_active_before, position, env.obs_radius, env.grid_size)
+        for position in positions_before
+    ]
     for agent_i in env.agents:
         for agent_j in env.agents:
             if agent_i.agent_id == agent_j.agent_id:
@@ -174,6 +202,7 @@ def _pairwise_rows(
                 "agent_j": int(agent_j.agent_id),
                 "energy_i": float(energies_before[agent_i.agent_id]),
                 "energy_j": float(energies_before[agent_j.agent_id]),
+                "local_food_i": float(local_food[agent_i.agent_id]),
                 "action_i": int(action_bundle.executed_actions[agent_i.agent_id]),
                 "action_i_executed": int(action_bundle.executed_actions[agent_i.agent_id]),
                 "action_i_argmax": int(action_bundle.argmax_actions[agent_i.agent_id]),

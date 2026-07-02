@@ -148,6 +148,98 @@ def compute_coupling(
     return float(np.mean(pair_scores)) if pair_scores else np.nan
 
 
+def _quantile_bins(values: pd.Series, n_bins: int) -> pd.Series:
+    """Quantile-bin a numeric series, robust to degenerate / low-variance columns.
+
+    Returns integer bin labels (as a string category). Columns that are constant,
+    all-NaN, or have fewer distinct values than requested collapse to a single bin,
+    which simply means that dimension does not stratify.
+    """
+    clean = pd.to_numeric(values, errors="coerce")
+    if clean.notna().sum() == 0 or clean.nunique(dropna=True) < 2:
+        return pd.Series(["0"] * len(values), index=values.index)
+    try:
+        binned = pd.qcut(clean, q=min(n_bins, clean.nunique()), duplicates="drop")
+    except (ValueError, IndexError):
+        return pd.Series(["0"] * len(values), index=values.index)
+    return binned.cat.codes.astype(int).astype(str)
+
+
+def compute_stratified_coupling(
+    df: pd.DataFrame,
+    distress_threshold: float = 0.2,
+    setpoint: float = 0.8,
+    setpoint_band: float = 0.1,
+    action_source: str = "policy_probs",
+    action_space_n: int = 7,
+    laplace_alpha: float = 0.01,
+    own_energy_bins: int = 4,
+    own_food_bins: int = 3,
+    filter_alive_i: bool = True,
+    filter_alive_j: bool = True,
+) -> float:
+    """Own-state-residualized policy coupling.
+
+    Identical to ``compute_coupling`` (policy-probability source) except that, within
+    each ordered pair, the low-partner-energy vs near-setpoint-partner-energy comparison
+    is made *within strata of the actor's own state* -- own energy (``energy_i``) and own
+    local food (``local_food_i``) -- and then aggregated as a sample-weighted mean across
+    strata. Averaging across ordered pairs is unchanged, so this metric is directly
+    comparable to ``C_policy_alive``.
+
+    Interpretation: any coupling that is merely a by-product of shared regeneration
+    correlating the partner's condition with the actor's own observable state is removed;
+    only partner-conditioned policy variation that survives *within* a fixed own-state
+    stratum contributes.
+    """
+    subset = _filtered_subset(
+        df=df,
+        filter_alive_i=filter_alive_i,
+        filter_alive_j=filter_alive_j,
+        interacting_only=False,
+    )
+    if subset.empty:
+        return np.nan
+
+    subset = subset.copy()
+    subset["_energy_bin"] = _quantile_bins(subset["energy_i"], own_energy_bins)
+    if "local_food_i" in subset.columns:
+        subset["_food_bin"] = _quantile_bins(subset["local_food_i"], own_food_bins)
+    else:
+        subset["_food_bin"] = "0"
+    subset["_stratum"] = subset["_energy_bin"] + "|" + subset["_food_bin"]
+
+    pair_scores: List[float] = []
+    for _, pair_df in subset.groupby(["agent_i", "agent_j"]):
+        stratum_scores: List[float] = []
+        stratum_weights: List[float] = []
+        for _, stratum_df in pair_df.groupby("_stratum"):
+            distressed = stratum_df[stratum_df["energy_j"] < distress_threshold]
+            setpoint_rows = stratum_df[np.abs(stratum_df["energy_j"] - setpoint) < setpoint_band]
+            if distressed.empty or setpoint_rows.empty:
+                continue
+            score = jsd(
+                _conditioned_distribution(
+                    distressed,
+                    action_source=action_source,
+                    action_space_n=action_space_n,
+                    laplace_alpha=laplace_alpha,
+                ),
+                _conditioned_distribution(
+                    setpoint_rows,
+                    action_source=action_source,
+                    action_space_n=action_space_n,
+                    laplace_alpha=laplace_alpha,
+                ),
+            )
+            stratum_scores.append(score)
+            stratum_weights.append(float(len(distressed) + len(setpoint_rows)))
+        if stratum_scores:
+            weights = np.asarray(stratum_weights, dtype=np.float64)
+            pair_scores.append(float(np.average(stratum_scores, weights=weights)))
+    return float(np.mean(pair_scores)) if pair_scores else np.nan
+
+
 def _summarize_episode_metrics(episode_df: pd.DataFrame) -> pd.DataFrame:
     grouped = (
         episode_df.groupby(["condition", "seed", "evaluation_mode"])
@@ -249,6 +341,15 @@ def compute_coupling_table(
                 laplace_alpha=laplace_alpha,
                 filter_alive_i=True,
                 filter_alive_j=True,
+            ),
+            "C_policy_residualized": compute_stratified_coupling(
+                policy_source,
+                distress_threshold=distress_threshold,
+                setpoint=setpoint,
+                setpoint_band=setpoint_band,
+                action_source="policy_probs",
+                action_space_n=action_space_n,
+                laplace_alpha=laplace_alpha,
             ),
             "C_policy_interacting_alive": compute_coupling(
                 policy_source,
