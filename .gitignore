@@ -1,3 +1,18 @@
+# Node / Next.js booking app
+node_modules/
+.next/
+next-env.d.ts
+out/
+build/
+coverage/
+playwright-report/
+test-results/
+.env
+.env.local
+.env*.local
+.DS_Store
+*.tsbuildinfo
+
 runs/
 .matplotlib-cache/
 .pytest_cache/
