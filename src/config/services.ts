@@ -94,3 +94,46 @@ export const followOnCatalog: readonly FollowOnService[] = [
     quotedOnSite: true,
   },
 ];
+
+export interface CommonFinding {
+  readonly id: string;
+  /** What shows up on the camera feed. */
+  readonly finding: string;
+  /** What it usually means for the scope of a repair. No price is stated. */
+  readonly means: string;
+}
+
+// Informational, not a sales ladder. What the camera commonly turns up and what
+// it tends to mean for repair scope. Any actual work is priced on site.
+export const commonFindings: readonly CommonFinding[] = [
+  {
+    id: "root-intrusion",
+    finding: "Roots in the line",
+    means:
+      "Roots push in through a joint or crack and grow back. Clearing opens flow, but the spot usually needs jetting and often a liner or a spot repair to keep them out.",
+  },
+  {
+    id: "bellied-line",
+    finding: "A bellied or sagging section",
+    means:
+      "A low spot holds water and waste. A cable cannot lift the pipe, so it keeps backing up until that section is re-graded or replaced.",
+  },
+  {
+    id: "offset-joint",
+    finding: "An offset or separated joint",
+    means:
+      "Two pipe ends no longer line up and catch waste. This is usually a spot repair or a liner across the joint.",
+  },
+  {
+    id: "broken-clay",
+    finding: "Cracked clay or Orangeburg pipe",
+    means:
+      "Older pipe material is breaking down. This usually points to lining or replacing the run, not just clearing it.",
+  },
+  {
+    id: "iron-scale",
+    finding: "Scale inside cast iron",
+    means:
+      "Rust and scale narrow old iron pipe. Jetting clears the buildup, and heavy loss points toward lining or replacement.",
+  },
+];

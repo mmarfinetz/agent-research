@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatCentsAsUsd } from "@/domain/money";
+import { centsToAmount, formatCentsAsUsd } from "@/domain/money";
 
 describe("formatCentsAsUsd", () => {
   it("formats whole and fractional dollars", () => {
@@ -20,5 +20,17 @@ describe("formatCentsAsUsd", () => {
 
   it("rejects a non-integer number of cents", () => {
     expect(() => formatCentsAsUsd(10.5)).toThrow(RangeError);
+  });
+});
+
+describe("centsToAmount", () => {
+  it("renders a bare decimal without a symbol or grouping", () => {
+    expect(centsToAmount(19900)).toBe("199.00");
+    expect(centsToAmount(5)).toBe("0.05");
+    expect(centsToAmount(100000)).toBe("1000.00");
+  });
+
+  it("rejects a non-integer number of cents", () => {
+    expect(() => centsToAmount(1.5)).toThrow(RangeError);
   });
 });
