@@ -17,22 +17,22 @@ function normalizeZip(raw: string): string {
 }
 
 /**
- * Gate a ZIP against the configured service area. Fails closed: an empty
- * configuration returns unknown-config, and an unlisted ZIP returns
- * out-of-area with a reason that routes the customer to call.
+ * Pure ZIP gate against a list. Fails closed: an empty list returns
+ * unknown-config, and an unlisted ZIP returns out-of-area with a reason that
+ * routes the customer to call. Safe to run on the client (no config import).
  */
-export function isInServiceArea(
+export function checkServiceArea(
   zip: string,
-  config: BusinessConfig = business,
+  serviceAreaZips: readonly string[],
 ): ServiceAreaResult {
-  if (config.serviceAreaZips.length === 0) {
+  if (serviceAreaZips.length === 0) {
     return {
       status: "unknown-config",
-      reason: "The service area is not configured yet.",
+      reason: "Online booking is not set up yet. Call the office to schedule.",
     };
   }
   const normalized = normalizeZip(zip);
-  if (config.serviceAreaZips.includes(normalized)) {
+  if (serviceAreaZips.includes(normalized)) {
     return { status: "in-area", zip: normalized };
   }
   return {
@@ -41,4 +41,12 @@ export function isInServiceArea(
     fallbackReason:
       "This ZIP is outside the listed service area. Call the office to check availability.",
   };
+}
+
+/** Gate a ZIP against the configured business service area. */
+export function isInServiceArea(
+  zip: string,
+  config: BusinessConfig = business,
+): ServiceAreaResult {
+  return checkServiceArea(zip, config.serviceAreaZips);
 }

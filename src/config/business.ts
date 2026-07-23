@@ -115,3 +115,81 @@ export function assertConfigured(config: BusinessConfig = business): void {
     throw new ConfigError(missing);
   }
 }
+
+/** Narrowing guard: true when the owner has supplied a real value. */
+export function isStated<T>(value: Configurable<T>): value is T {
+  return value !== NOT_STATED;
+}
+
+function envOrKeep(
+  value: string | undefined,
+  fallback: Configurable<string>,
+): Configurable<string> {
+  return value !== undefined && value.trim() !== "" ? value.trim() : fallback;
+}
+
+function resolvePhone(env: NodeJS.ProcessEnv, fallback: Configurable<Phone>): Configurable<Phone> {
+  const digits = env.BOOKING_PHONE_DIGITS;
+  const display = env.BOOKING_PHONE_DISPLAY;
+  if (
+    digits !== undefined &&
+    digits.trim() !== "" &&
+    display !== undefined &&
+    display.trim() !== ""
+  ) {
+    return { digits: digits.trim(), display: display.trim() };
+  }
+  return fallback;
+}
+
+function resolveHours(env: NodeJS.ProcessEnv, fallback: WeekHours): WeekHours {
+  const raw = env.BOOKING_WEEKDAY_HOURS;
+  if (raw === undefined || raw.trim() === "") {
+    return fallback;
+  }
+  const match = /^(\d{2}:\d{2})-(\d{2}:\d{2})$/.exec(raw.trim());
+  if (match === null) {
+    return fallback;
+  }
+  const openDay: DayHours = { closed: false, open: match[1], close: match[2] };
+  return {
+    sun: CLOSED,
+    mon: openDay,
+    tue: openDay,
+    wed: openDay,
+    thu: openDay,
+    fri: openDay,
+    sat: CLOSED,
+  };
+}
+
+/**
+ * Resolve the business config for the running server. The owner-edited object
+ * above is the source of truth; deploy environments (and the e2e suite) may
+ * override fields through env vars. Absent env keeps the file value, so an
+ * unconfigured deploy still fails closed at NOT_STATED. Server side only.
+ */
+export function loadBusinessConfig(env: NodeJS.ProcessEnv = process.env): BusinessConfig {
+  const zipsRaw = env.BOOKING_SERVICE_AREA_ZIPS;
+  const serviceAreaZips =
+    zipsRaw !== undefined && zipsRaw.trim() !== ""
+      ? zipsRaw
+          .split(",")
+          .map((entry) => entry.trim())
+          .filter((entry) => entry.length > 0)
+      : business.serviceAreaZips;
+
+  return {
+    name: envOrKeep(env.BOOKING_NAME, business.name),
+    legalName: envOrKeep(env.BOOKING_LEGAL_NAME, business.legalName),
+    licenseNumber: envOrKeep(env.BOOKING_LICENSE_NUMBER, business.licenseNumber),
+    phone: resolvePhone(env, business.phone),
+    email: envOrKeep(env.BOOKING_EMAIL, business.email),
+    timezone: envOrKeep(env.BOOKING_TIMEZONE, business.timezone),
+    serviceAreaZips,
+    hours: resolveHours(env, business.hours),
+    emergencyLine:
+      env.BOOKING_EMERGENCY_LINE === "true" ? true : business.emergencyLine,
+    insuranceStatement: envOrKeep(env.BOOKING_INSURANCE_STATEMENT, business.insuranceStatement),
+  };
+}
