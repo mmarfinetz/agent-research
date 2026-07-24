@@ -2,6 +2,7 @@
 
 import type { PhoneContact } from "@/components/types";
 import { PhoneGlyph } from "@/components/icons";
+import { track } from "@/lib/track";
 
 interface TapToCallBarProps {
   phone: PhoneContact | null;
@@ -21,7 +22,10 @@ export function TapToCallBar({ phone, onCall }: TapToCallBarProps) {
     <div className="fixed inset-x-0 bottom-0 z-40 border-t border-white/15 bg-slate px-4 py-3">
       <a
         href={`tel:${phone.digits}`}
-        onClick={onCall}
+        onClick={() => {
+          track("call_clicked", { source: "tap-to-call-bar" });
+          onCall?.();
+        }}
         className="mx-auto flex max-w-md items-center justify-center gap-2 text-base font-semibold text-white"
       >
         <PhoneGlyph />

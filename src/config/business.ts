@@ -128,7 +128,10 @@ function envOrKeep(
   return value !== undefined && value.trim() !== "" ? value.trim() : fallback;
 }
 
-function resolvePhone(env: NodeJS.ProcessEnv, fallback: Configurable<Phone>): Configurable<Phone> {
+function resolvePhone(
+  env: Record<string, string | undefined>,
+  fallback: Configurable<Phone>,
+): Configurable<Phone> {
   const digits = env.BOOKING_PHONE_DIGITS;
   const display = env.BOOKING_PHONE_DISPLAY;
   if (
@@ -142,7 +145,10 @@ function resolvePhone(env: NodeJS.ProcessEnv, fallback: Configurable<Phone>): Co
   return fallback;
 }
 
-function resolveHours(env: NodeJS.ProcessEnv, fallback: WeekHours): WeekHours {
+function resolveHours(
+  env: Record<string, string | undefined>,
+  fallback: WeekHours,
+): WeekHours {
   const raw = env.BOOKING_WEEKDAY_HOURS;
   if (raw === undefined || raw.trim() === "") {
     return fallback;
@@ -169,7 +175,9 @@ function resolveHours(env: NodeJS.ProcessEnv, fallback: WeekHours): WeekHours {
  * override fields through env vars. Absent env keeps the file value, so an
  * unconfigured deploy still fails closed at NOT_STATED. Server side only.
  */
-export function loadBusinessConfig(env: NodeJS.ProcessEnv = process.env): BusinessConfig {
+export function loadBusinessConfig(
+  env: Record<string, string | undefined> = process.env,
+): BusinessConfig {
   const zipsRaw = env.BOOKING_SERVICE_AREA_ZIPS;
   const serviceAreaZips =
     zipsRaw !== undefined && zipsRaw.trim() !== ""

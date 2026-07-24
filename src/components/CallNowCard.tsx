@@ -2,6 +2,7 @@
 
 import type { PhoneContact } from "@/components/types";
 import { PhoneGlyph } from "@/components/icons";
+import { track } from "@/lib/track";
 
 interface CallNowCardProps {
   title: string;
@@ -19,7 +20,10 @@ export function CallNowCard({ title, reason, phone, onCall }: CallNowCardProps) 
       {phone !== null ? (
         <a
           href={`tel:${phone.digits}`}
-          onClick={onCall}
+          onClick={() => {
+            track("call_clicked", { source: "call-now-card" });
+            onCall?.();
+          }}
           className="btn-primary mt-4"
         >
           <PhoneGlyph />

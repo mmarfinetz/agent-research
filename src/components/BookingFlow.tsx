@@ -18,6 +18,7 @@ import { TextField } from "@/components/TextField";
 import { CallNowCard } from "@/components/CallNowCard";
 import { SummaryBar } from "@/components/SummaryBar";
 import { ArrowGlyph } from "@/components/icons";
+import { track } from "@/lib/track";
 
 const STORAGE_KEY = "drain-booking-v1";
 const CONFIRMATION_KEY = "drain-booking-confirmation-v1";
@@ -108,6 +109,7 @@ export function BookingFlow({
   useEffect(() => {
     if (restoredRef.current) return;
     restoredRef.current = true;
+    track("booking_started");
     try {
       const raw = window.sessionStorage.getItem(STORAGE_KEY);
       if (raw !== null) {
@@ -189,6 +191,7 @@ export function BookingFlow({
     }
     const result = checkServiceArea(zip, serviceAreaZips);
     setArea(result);
+    track("zip_checked", { status: result.status });
     return result;
   }
 
@@ -212,6 +215,9 @@ export function BookingFlow({
         return;
       }
     }
+    if (step === 2) {
+      track("situation_completed");
+    }
     const next = clampStep(step + 1);
     const existing = isRecord(window.history.state) ? window.history.state : {};
     window.history.pushState({ ...existing, bookingStep: next }, "");
@@ -233,6 +239,7 @@ export function BookingFlow({
         body: JSON.stringify(request),
       });
       if (!response.ok) {
+        track("booking_failed", { httpStatus: response.status });
         setSubmit({
           status: "error",
           message: "The booking did not go through. Try again, or call the office.",
@@ -255,8 +262,10 @@ export function BookingFlow({
         }),
       );
       window.sessionStorage.removeItem(STORAGE_KEY);
+      track("booking_submitted", { submissionId });
       router.push("/book/confirmation");
     } catch {
+      track("booking_failed", { reason: "network" });
       setSubmit({
         status: "error",
         message: "Something went wrong sending the booking. Try again, or call the office.",
@@ -330,9 +339,10 @@ export function BookingFlow({
                   legend="What do you need?"
                   name="serviceId"
                   value={serviceId}
-                  onChange={(value) =>
-                    setValue("serviceId", value, { shouldValidate: true, shouldDirty: true })
-                  }
+                  onChange={(value) => {
+                    setValue("serviceId", value, { shouldValidate: true, shouldDirty: true });
+                    track("service_selected", { serviceId: value });
+                  }}
                   error={errors.serviceId?.message}
                   options={services.map((service) => ({
                     value: service.id,
