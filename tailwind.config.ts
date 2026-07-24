@@ -15,7 +15,7 @@ const config: Config = {
         iron: "#1E2A30", // cast iron: text, headings, housing outlines
         pipe: "#EDF1F0", // PVC/pipe cool grey-white: page background
         sonde: "#F3A712", // locator LCD amber: primary action + readout digits
-        signal: "#2F9E6A", // locator "signal found" green: success, in-area
+        signal: "#147045", // locator "signal found" green: success, in-area (dark enough for text contrast)
         rust: "#B23A2E", // rust on cast iron: error, fail-closed, urgency
         slate: "#16323A", // wet pipe interior: dark instrument panels
       },
