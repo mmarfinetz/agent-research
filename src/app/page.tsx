@@ -4,11 +4,14 @@ import { isStated, loadBusinessConfig } from "@/config/business";
 import {
   bookableServices,
   commonFindings,
+  followOnCatalog,
   SEWER_CAMERA_INSPECTION_ID,
 } from "@/config/services";
 import { centsToAmount } from "@/domain/money";
-import { priceLabel } from "@/domain/pricing";
+import { priceLabel, startingAtLabel } from "@/domain/pricing";
+import { FollowOnList } from "@/components/FollowOnList";
 import { TapToCallBar } from "@/components/TapToCallBar";
+import { TownLinks } from "@/components/TownLinks";
 import { TrustBlock } from "@/components/TrustBlock";
 import { StructuredData } from "@/components/StructuredData";
 import type { PhoneContact } from "@/components/types";
@@ -49,6 +52,13 @@ export default function HomePage() {
     bookableServices.find((service) => service.id === SEWER_CAMERA_INSPECTION_ID) ??
     bookableServices[0];
   const cameraPrice = priceLabel(camera.priceCents);
+
+  const followOns = followOnCatalog.map((entry) => ({
+    id: entry.id,
+    name: entry.name,
+    description: entry.description,
+    priceLabel: startingAtLabel(entry.startingAtCents),
+  }));
 
   const structuredServices = bookableServices.map((service) => ({
     name: service.name,
@@ -152,11 +162,15 @@ export default function HomePage() {
         </div>
       </section>
 
+      <FollowOnList entries={followOns} />
+
       <TrustBlock
         licenseNumber={licenseNumber}
         insuranceStatement={insuranceStatement}
         serviceAreaZips={config.serviceAreaZips}
       />
+
+      <TownLinks towns={config.serviceAreaTowns ?? []} />
 
       <StructuredData
         name={name}

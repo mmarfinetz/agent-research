@@ -11,6 +11,8 @@ interface StructuredDataProps {
   licenseNumber: string | null;
   serviceAreaZips: readonly string[];
   services: readonly StructuredService[];
+  /** When set, areaServed names these places instead of the ZIP list. */
+  areaCities?: readonly string[];
 }
 
 /**
@@ -24,14 +26,20 @@ export function StructuredData({
   licenseNumber,
   serviceAreaZips,
   services,
+  areaCities,
 }: StructuredDataProps) {
-  const areaServed =
+  const cityArea =
+    areaCities !== undefined && areaCities.length > 0
+      ? areaCities.map((city) => ({ "@type": "City", name: city }))
+      : undefined;
+  const zipArea =
     serviceAreaZips.length > 0
       ? serviceAreaZips.map((zip) => ({
           "@type": "PostalCodeSpecification",
           postalCode: zip,
         }))
       : undefined;
+  const areaServed = cityArea ?? zipArea;
 
   const graph: Record<string, unknown>[] = [];
 

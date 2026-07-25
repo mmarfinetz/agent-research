@@ -58,6 +58,12 @@ export interface FollowOnService {
   readonly description: string;
   readonly priceCents: null;
   readonly quotedOnSite: true;
+  /**
+   * Optional entry point in integer cents, shown as a "from" anchor. The final
+   * number still comes from the tech on site, because scope is only known after
+   * the camera. NOT_STATED until the owner sets a floor they can honor.
+   */
+  readonly startingAtCents: Configurable<number>;
 }
 
 export const followOnCatalog: readonly FollowOnService[] = [
@@ -68,6 +74,7 @@ export const followOnCatalog: readonly FollowOnService[] = [
       "High-pressure water scours the line clear of grease, scale, and root hair that a cable only punches through.",
     priceCents: null,
     quotedOnSite: true,
+    startingAtCents: NOT_STATED,
   },
   {
     id: "spot-repair",
@@ -76,6 +83,7 @@ export const followOnCatalog: readonly FollowOnService[] = [
       "Digs and replaces one failed section, such as an offset joint or a crushed length of pipe.",
     priceCents: null,
     quotedOnSite: true,
+    startingAtCents: NOT_STATED,
   },
   {
     id: "cured-in-place-lining",
@@ -84,6 +92,7 @@ export const followOnCatalog: readonly FollowOnService[] = [
       "Pulls a resin liner through the existing pipe and cures it in place, rebuilding the line without a full dig.",
     priceCents: null,
     quotedOnSite: true,
+    startingAtCents: NOT_STATED,
   },
   {
     id: "excavation-replacement",
@@ -92,6 +101,7 @@ export const followOnCatalog: readonly FollowOnService[] = [
       "Excavates and replaces a failed lateral when the pipe is collapsed or too far gone to line.",
     priceCents: null,
     quotedOnSite: true,
+    startingAtCents: NOT_STATED,
   },
 ];
 

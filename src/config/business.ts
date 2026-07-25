@@ -27,6 +27,23 @@ export interface Phone {
   readonly display: string;
 }
 
+/** A town the business serves, used to build one local page per town. */
+export interface ServiceAreaTown {
+  /** URL segment, example "conneaut-oh". Derived with townSlug. */
+  readonly slug: string;
+  readonly name: string;
+  /** Two letter state code, example "OH". */
+  readonly state: string;
+}
+
+/** Build a stable URL segment from a town name and state. */
+export function townSlug(name: string, state: string): string {
+  return `${name} ${state}`
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+}
+
 export interface BusinessConfig {
   readonly name: Configurable<string>;
   readonly legalName: Configurable<string>;
@@ -39,6 +56,13 @@ export interface BusinessConfig {
   readonly hours: WeekHours;
   readonly emergencyLine: boolean;
   readonly insuranceStatement: Configurable<string>;
+  /**
+   * Towns to build a local page for. Empty means no town pages are published,
+   * which is the safe default until the owner lists real towns.
+   */
+  readonly serviceAreaTowns?: readonly ServiceAreaTown[];
+  /** Absolute site origin, example "https://example.com". Needed for the sitemap. */
+  readonly siteUrl?: Configurable<string>;
 }
 
 const CLOSED: DayHours = { closed: true };
@@ -63,6 +87,8 @@ export const business: BusinessConfig = {
   },
   emergencyLine: false,
   insuranceStatement: NOT_STATED,
+  serviceAreaTowns: [],
+  siteUrl: NOT_STATED,
 } as const;
 
 function dayHasOpenHours(day: DayHours): boolean {
@@ -170,6 +196,34 @@ function resolveHours(
 }
 
 /**
+ * Parse "Conneaut,OH;Erie,PA" into town entries. Malformed entries are dropped
+ * rather than guessed at, and an empty result keeps the configured fallback.
+ */
+function resolveTowns(
+  env: Record<string, string | undefined>,
+  fallback: readonly ServiceAreaTown[],
+): readonly ServiceAreaTown[] {
+  const raw = env.BOOKING_SERVICE_AREA_TOWNS;
+  if (raw === undefined || raw.trim() === "") {
+    return fallback;
+  }
+  const towns: ServiceAreaTown[] = [];
+  for (const entry of raw.split(";")) {
+    const parts = entry
+      .split(",")
+      .map((part) => part.trim())
+      .filter((part) => part.length > 0);
+    if (parts.length !== 2) {
+      continue;
+    }
+    const name = parts[0];
+    const state = parts[1].toUpperCase();
+    towns.push({ slug: townSlug(name, state), name, state });
+  }
+  return towns.length > 0 ? towns : fallback;
+}
+
+/**
  * Resolve the business config for the running server. The owner-edited object
  * above is the source of truth; deploy environments (and the e2e suite) may
  * override fields through env vars. Absent env keeps the file value, so an
@@ -199,5 +253,7 @@ export function loadBusinessConfig(
     emergencyLine:
       env.BOOKING_EMERGENCY_LINE === "true" ? true : business.emergencyLine,
     insuranceStatement: envOrKeep(env.BOOKING_INSURANCE_STATEMENT, business.insuranceStatement),
+    serviceAreaTowns: resolveTowns(env, business.serviceAreaTowns ?? []),
+    siteUrl: envOrKeep(env.BOOKING_SITE_URL, business.siteUrl ?? NOT_STATED),
   };
 }
