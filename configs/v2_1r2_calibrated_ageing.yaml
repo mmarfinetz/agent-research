@@ -1,0 +1,85 @@
+{
+  "_comment": "Viability World II calibrated baseline (scripted calibration only; see docs/V2_CALIBRATION_MEMO.md). Chosen candidate c044_r08 from analysis/calibrate_v2_ecology.py. Calibrated against CalibrationPolicy, RandomPolicy and HomeostaticPolicy; LLM agents may need retuning.",
+  "seed": 0,
+  "output_dir": "runs/v2_1/calibrated_baseline",
+  "env": {
+    "condition": "shared_regen",
+    "grid_size": 6,
+    "num_agents": 7,
+    "max_steps": 200,
+    "obs_radius": 2,
+    "food_density": 0.4279,
+    "initial_energy": 0.85,
+    "max_energy": 1.5,
+    "setpoint": 0.8,
+    "death_threshold": 0.0,
+    "metabolic_cost": 0.012,
+    "food_gain": 0.5163,
+    "regen_base": 7,
+    "shared_regen_gamma": 1.5,
+    "consumption_window": 25,
+    "share_amount": 0.12,
+    "share_overhead": 0.01,
+    "share_idle_cost": 0.0025,
+    "message_mode": "symbol",
+    "num_symbols": 4,
+    "message_cost": 0.0099,
+    "message_radius": 2,
+    "message_obs": true,
+    "births_enabled": true,
+    "max_population": 20,
+    "birth_threshold": 0.9898,
+    "birth_cost": 0.1566,
+    "child_endowment": 0.3911,
+    "birth_cooldown": 42,
+    "child_initial_cooldown": 35,
+    "observe_kinship": false,
+    "consumption_normalizer": "founders",
+    "food_patch_background_scale": 0.8222,
+    "food_patch_boost": 2.7463,
+    "food_patch_count": 2,
+    "max_age": 261
+  },
+  "harness": {
+    "memory_length": 8,
+    "memory_inheritance": "copy_parent",
+    "genome": {
+      "dim": 8,
+      "init_scale": 1.0,
+      "sigma": 0.05
+    },
+    "render": {
+      "include_rules": true
+    }
+  },
+  "policy": {
+    "name": "calibration",
+    "kwargs": {}
+  },
+  "run": {
+    "episodes": 10
+  },
+  "calibration": {
+    "horizon_steps": 2000,
+    "candidate_id": "c044_r08",
+    "params": {
+      "birth_cooldown": 42,
+      "birth_cost": 0.1566,
+      "birth_threshold": 0.9898,
+      "child_endowment": 0.3911,
+      "child_initial_cooldown": 35,
+      "episode_length": 200,
+      "food_density": 0.4279,
+      "food_gain": 0.5163,
+      "food_patch_background_scale": 0.8222,
+      "food_patch_boost": 2.7463,
+      "food_patch_count": 2,
+      "max_age": 261,
+      "max_population": 20,
+      "message_cost": 0.0099,
+      "metabolic_cost": 0.012,
+      "num_agents": 7,
+      "regen_base": 7
+    }
+  }
+}

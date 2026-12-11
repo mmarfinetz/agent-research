@@ -6,5 +6,13 @@
  "heldout": {
   "wall_clock_seconds": 215.2,
   "workers": 4
+ },
+ "sensitivity": {
+  "wall_clock_seconds": 759.2,
+  "workers": 4
+ },
+ "outputs": {
+  "wall_clock_seconds": 218.4,
+  "workers": 4
  }
 }
