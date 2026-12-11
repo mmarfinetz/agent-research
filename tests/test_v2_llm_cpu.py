@@ -364,7 +364,38 @@ class TestHiddenStateWriter(unittest.TestCase):
             np.testing.assert_array_equal(data["layers"], [3, 7])
             np.testing.assert_allclose(data["hidden"], h.astype(np.float16))
             self.assertEqual(list(data["genome_ids"]), ["g1", ""])
+            self.assertEqual(list(data["convention"]), ["pre_final_norm_residual"] * 2)
             self.assertGreater(w.bytes_per_agent_step(), 0)
+
+    @unittest.skipUnless(has("torch") and has("transformers") and has("peft"), "torch/transformers/peft not installed")
+    def test_every_captured_layer_is_pre_final_norm(self):
+        import torch
+        from transformers import Qwen2Config, Qwen2ForCausalLM
+
+        from agents.llm_policy import TransformersScorer
+
+        class Tok:
+            pad_token_id = 0
+
+        cfg = Qwen2Config(vocab_size=64, hidden_size=32, intermediate_size=64, num_hidden_layers=3,
+                          num_attention_heads=4, num_key_value_heads=2, max_position_embeddings=64)
+        torch.manual_seed(0)
+        with tempfile.TemporaryDirectory() as tmp:
+            Qwen2ForCausalLM(cfg).save_pretrained(tmp)
+            sc = TransformersScorer(tmp, [1, 2, 3], [], capture_layers=[0, 2, 3], tokenizer=Tok(), max_batch=2)
+            ids = [[5, 6, 7, 8], [9, 10, 11]]
+            res = sc.score(ids, [None, None])
+            inner = sc.model.base_model.model
+            for i, row in enumerate(ids):
+                with torch.no_grad():
+                    out = inner(input_ids=torch.tensor([row]), output_hidden_states=True)
+                hs = out.hidden_states
+                np.testing.assert_allclose(res.hidden[i, 0], hs[0][0, -1].numpy(), atol=1e-5)
+                np.testing.assert_allclose(res.hidden[i, 1], hs[2][0, -1].numpy(), atol=1e-5)
+                # Layer 3 (the last) is the final norm's input: norm(it) is HF's hidden_states[-1].
+                last = torch.tensor(res.hidden[i, 2])
+                np.testing.assert_allclose(inner.model.norm(last).detach().numpy(), hs[-1][0, -1].numpy(), atol=1e-5)
+                self.assertGreater(float((last - hs[-1][0, -1]).abs().max()), 1e-3)
 
 
 class TestRenderOrder(unittest.TestCase):

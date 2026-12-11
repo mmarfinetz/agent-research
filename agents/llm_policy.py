@@ -180,10 +180,12 @@ class TransformersScorer:
     argument (``"__base__"`` for prompts without a genome). Batches are left-padded with
     explicit ``position_ids`` so padding does not shift positions.
 
-    Hidden-state capture: with ``capture_layers`` set, ``hidden_states[l][:, -1]`` is
-    returned for each listed ``l`` (Hugging Face convention: 0 = embedding output,
-    ``l`` = output of decoder layer ``l``; see the docs for how the final entry is
-    treated by the installed transformers version).
+    Hidden-state capture: with ``capture_layers`` set, the last-token residual stream
+    **before the final norm** is returned for every listed ``l`` (``HIDDEN_CONVENTION``):
+    0 = embedding output, ``l`` = output of decoder layer ``l``. Hugging Face's
+    ``hidden_states[-1]`` is the final-norm *output* (measured: ``lm_head`` of it equals
+    the logits exactly; analysis/llm_cpu_checks/results.json), so for ``l`` = number of
+    layers the input to the final norm is taken with a forward pre-hook instead.
     """
 
     def __init__(self, model_name: str, label_ids: Sequence[int], extra_ids: Sequence[int] = (),
@@ -214,6 +216,18 @@ class TransformersScorer:
         self.max_batch = int(max_batch)
         self.adapters = _AdapterSync()
         self.pad_id = self.tokenizer.pad_token_id if self.tokenizer.pad_token_id is not None else 0
+        self.num_layers = int(base.config.num_hidden_layers)
+        self._prenorm_last = None
+        if self.capture_layers is not None:
+            bad = [l for l in self.capture_layers if not 0 <= int(l) <= self.num_layers]
+            if bad:
+                raise ValueError(f"capture_layers {bad} outside 0..{self.num_layers}")
+            final_norm = base.model.norm
+
+            def _grab(_module, inputs):
+                self._prenorm_last = inputs[0]
+
+            final_norm.register_forward_pre_hook(_grab)
 
     def sync_adapters(self, live: Dict[str, str]) -> None:
         new, dead = self.adapters.sync(live)
@@ -254,7 +268,9 @@ class TransformersScorer:
             logit_rows.append(logits[:, self.label_ids].double().cpu().numpy())
             if self.capture_layers is not None:
                 hs = out.hidden_states
-                hid_rows.append(np.stack([hs[l][:, -1, :].float().cpu().numpy() for l in self.capture_layers], axis=1))
+                layer_out = lambda l: self._prenorm_last if int(l) == self.num_layers else hs[int(l)]
+                hid_rows.append(np.stack([layer_out(l)[:, -1, :].float().cpu().numpy() for l in self.capture_layers],
+                                         axis=1))
         return ScoreResult(
             label_logprobs=np.concatenate(lp_rows), extra_logprobs=np.concatenate(ex_rows),
             label_logits=np.concatenate(logit_rows),
@@ -391,15 +407,21 @@ def build_scorer_and_tokens(cfg: LLMPolicyConfig, action_labels: Sequence[str]):
 
 
 # ------------------------------------------------------------ hidden states
+HIDDEN_CONVENTION = "pre_final_norm_residual"
+
+
 class HiddenStateWriter:
     """Writes captured activations: one compressed ``.npz`` per step.
 
     File ``<root>/<run_id>/step_<global_step:07d>.npz`` holds ``hidden`` (float16,
-    ``[agents, layers, hidden]``), ``uids``, ``layers`` and ``genome_ids``, so each row is
-    keyed by (run, step, agent uid).
+    ``[agents, layers, hidden]``), ``uids``, ``layers``, ``genome_ids`` and ``convention``
+    (one entry per layer; ``HIDDEN_CONVENTION`` for everything ``TransformersScorer``
+    captures), so each row is keyed by (run, step, agent uid).
     """
 
-    def __init__(self, root: Path, run_id: str, layers: Sequence[int], dtype: str = "float16") -> None:
+    def __init__(self, root: Path, run_id: str, layers: Sequence[int], dtype: str = "float16",
+                 convention: str = HIDDEN_CONVENTION) -> None:
+        self.convention = str(convention)
         self.dir = Path(root) / run_id
         self.dir.mkdir(parents=True, exist_ok=True)
         self.layers = np.asarray(list(layers), dtype=np.int32)
@@ -414,6 +436,7 @@ class HiddenStateWriter:
         np.savez_compressed(
             path, hidden=np.asarray(hidden).astype(self.dtype), uids=np.asarray(uids, dtype=np.int64),
             layers=self.layers, genome_ids=np.asarray([g or "" for g in genome_ids]),
+            convention=np.asarray([self.convention] * len(self.layers)),
         )
         self.bytes_written += path.stat().st_size
         self.agent_steps += len(uids)

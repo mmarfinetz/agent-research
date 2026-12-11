@@ -40,7 +40,7 @@ for p in (str(PROJECT_ROOT), str(PROJECT_ROOT / "analysis")):
 from agents.genome import GenomeRegistry  # noqa: E402
 from agents.genome_lora import LoRAGenomeBackend, load_hf_config  # noqa: E402
 from agents.llm_policy import (  # noqa: E402
-    TransformersScorer, VLLMScorer, build_chat_prompt, scores_from_label_logprobs, select_label_tokens,
+    ScoreResult, TransformersScorer, VLLMScorer, build_chat_prompt, scores_from_label_logprobs, select_label_tokens,
 )
 from agents.policy import LLMLogitPolicy  # noqa: E402
 from agents.runner import LineageRunner, load_config  # noqa: E402
@@ -54,6 +54,7 @@ def main(argv=None):
     ap.add_argument("--lifecycle-steps", type=int, default=24)
     ap.add_argument("--max-population", type=int, default=6)
     ap.add_argument("--skip-agreement", action="store_true")
+    ap.add_argument("--reference-out", default=None, help=argparse.SUPPRESS)
     ap.add_argument("--out", default="analysis/llm_cpu_checks/vllm_cpu.json")
     args = ap.parse_args(argv)
 
@@ -74,14 +75,11 @@ def main(argv=None):
         return VLLMScorer(args.model, labels.token_ids, extra, max_loras=max(8, args.max_population), max_lora_rank=8,
                           max_model_len=4096, dtype="float32", tokenizer=tok, gpu_memory_utilization=0.9)
 
-    # The fp32 reference and the fp32 vLLM worker do not fit in memory together on a 16 GB machine
-    # (the worker was OOM-killed when both were loaded), so the reference is scored first and freed.
-    if not args.skip_agreement:
+    def agreement_setup():
         prompts = sample_prompts(str(PROJECT_ROOT / "configs/v2_1_calibrated_baseline.yaml"), args.n_prompts)
         ids = [tok.encode(build_chat_prompt(tok, p), add_special_tokens=False) for p, _ in prompts]
         masks = np.stack([m for _, m in prompts]).astype(float)
-        tmp = tempfile.mkdtemp()
-        backend = LoRAGenomeBackend(args.model, model_config=model_cfg, adapter_dir=tmp)
+        backend = LoRAGenomeBackend(args.model, model_config=model_cfg, adapter_dir=tempfile.mkdtemp())
         reg = GenomeRegistry(backend)
         rng = np.random.RandomState(0)
         f = [reg.create_founder(rng) for _ in range(3)]
@@ -89,16 +87,35 @@ def main(argv=None):
         gids = f + kids
         live = {g: str(backend.materialize(g, reg.get(g))) for g in gids}
         names = [None] + [gids[i % len(gids)] for i in range(len(ids) - 1)]
+        return ids, masks, live, names
+
+    if args.reference_out:
+        # Child process: fp32 transformers reference only. The fp32 reference and the fp32 vLLM worker do not
+        # fit together in 16 GB (the worker was OOM-killed twice, also after `del` + gc in the same process),
+        # so the parent runs this in a subprocess whose memory is returned to the OS when it exits.
+        ids, masks, live, names = agreement_setup()
         ref = TransformersScorer(args.model, labels.token_ids, extra, device="cpu", dtype="float32", tokenizer=tok,
                                  max_batch=1)  # batch 1: measured faster than 4 on CPU (llm_cpu_checks results.json)
         ref.sync_adapters(live)
         t0 = time.perf_counter()
         r = ref.score(ids, names)
-        t_r = time.perf_counter() - t0
-        del ref
-        import gc
+        np.savez(args.reference_out, label_logprobs=r.label_logprobs, extra_logprobs=r.extra_logprobs,
+                 seconds=time.perf_counter() - t0, names=np.asarray([n or "" for n in names]))
+        return
 
-        gc.collect()
+    if not args.skip_agreement:
+        import subprocess
+
+        ref_path = Path(tempfile.mkdtemp()) / "ref.npz"
+        subprocess.run([sys.executable, str(Path(__file__).resolve()), "--model", args.model,
+                        "--n-prompts", str(args.n_prompts), "--reference-out", str(ref_path)], check=True)
+        refz = np.load(ref_path)
+        ids, masks, live, names = agreement_setup()
+        assert list(refz["names"]) == [n or "" for n in names]
+        r = ScoreResult(label_logprobs=refz["label_logprobs"], extra_logprobs=refz["extra_logprobs"],
+                        label_logits=None, hidden=None, prompt_tokens=np.array([len(x) for x in ids]),
+                        seconds=float(refz["seconds"]))
+        t_r = float(refz["seconds"])
         vl = make_vllm()
         vl.sync_adapters(live)
         t0 = time.perf_counter()
