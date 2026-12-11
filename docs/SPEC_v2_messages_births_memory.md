@@ -11,7 +11,9 @@ This document describes mechanics only. It contains no experimental results.
 | Path | Role |
 |---|---|
 | `envs/viability_world_v2.py` | `ViabilityWorldV2(ViabilityWorldMinimal)`: messages, births, lineage, lineage runs |
-| `agents/genome.py` | `GenomeRegistry`, `VectorGenomeBackend` (numpy, CPU); documented LoRA backend interface |
+| `agents/genome.py` | `GenomeRegistry`, `VectorGenomeBackend` (numpy, CPU) |
+| `agents/genome_lora.py` | `LoRAGenomeBackend`: seed-chain LoRA genomes, PEFT-format adapters (see `docs/V2_LLM_POLICY.md`) |
+| `agents/llm_policy.py` | LLM prompt format, label tokens, `TransformersScorer` (reference), `VLLMScorer` (production), hidden-state writer |
 | `agents/memory.py` | `MemoryBank`: per-uid rolling memory with inheritance modes |
 | `agents/render.py` | `render_prompt(agent_view, memory, config)`: deterministic text prompt |
 | `agents/policy.py` | `Policy`, `RandomPolicy`, `HomeostaticPolicy`, `LLMLogitPolicy` (optional deps) |
@@ -204,7 +206,7 @@ Genome ids are `g000000`, `g000001`, and so on. `mutate_fn(parent_payload, rng)`
 
 `VectorGenomeBackend(dim=8, init_scale=1.0, sigma=0.05)` uses a numpy vector with Gaussian mutation. These defaults are uncalibrated. The shipped policies do not read the genome; it exists so births can be tested end to end.
 
-The interface for a later LoRA backend is documented in the module docstring. LoRA is not implemented.
+`LoRAGenomeBackend` (`agents/genome_lora.py`, selected with `harness.genome.backend: lora`) implements the same interface with LoRA adapters stored as seed chains; see `docs/V2_LLM_POLICY.md`.
 
 ### Memory (`agents/memory.py`)
 
@@ -275,7 +277,7 @@ Documented deviation: when no food is visible, the "most food after a move" fall
 
 **`LLMLogitPolicy(logits_fn, label_token_ids)`** scores the next-token logit of each action label and renormalises over legal actions with a softmax. It sees text only: `views` is ignored, and a test checks this.
 
-`LLMLogitPolicy.from_pretrained(model, action_labels, label_prefix=" ", adapter_path=None)` imports torch and transformers (and peft, for adapters) lazily. It raises `ValueError` if a label is not a single token for the tokenizer. Without those packages the module still imports, and `from_pretrained` raises `ImportError`.
+`LLMLogitPolicy.from_pretrained(model, action_labels, backend="transformers"|"vllm", ...)` builds the chat-template prompt, per-agent LoRA scoring, format diagnostics and optional hidden-state capture described in `docs/V2_LLM_POLICY.md`. Policies with `uses_genomes = True` receive `genome_ids` (each agent's heritable adapter) from the runner instead of views. Optional packages are imported lazily; without them the module still imports and `from_pretrained` raises `ImportError`.
 
 ### Runner (`agents/runner.py`)
 
@@ -336,5 +338,5 @@ The env and the runner are deterministic under a seed. `clone_state`/`restore_st
 ## Follow-ups
 
 - **V2 PettingZoo-style wrapper.** `envs/pettingzoo_viability.py` wraps only `ViabilityWorldMinimal`. A V2 wrapper is needed later for an RL baseline. It will have to handle a variable action space (`action_space_n` depends on features), slot reuse (agent names should follow `uid`, not slot), births adding agents mid-episode, and lineage runs spanning episodes. Not implemented yet.
-- **LoRA genome backend** (interface documented in `agents/genome.py`).
+- ~~LoRA genome backend~~: implemented in `agents/genome_lora.py`. Crossover between genomes remains a follow-up.
 - **`parent_note` memory inheritance** (currently raises `NotImplementedError`).

@@ -1,0 +1,95 @@
+{
+  "_comment": "SMOKE ONLY. LLM policy (vLLM backend) with LoRA genomes on the v2_1 calibrated baseline ecology (x_c011, round-1 calibration). The ecology was calibrated with scripted policies, not LLM agents. Pipeline check: run long enough to see births; do not read behaviour or heredity results from it. See docs/V2_LLM_POLICY.md.",
+  "seed": 0,
+  "output_dir": "runs/v2_2/llm_lora_smoke",
+  "env": {
+    "condition": "shared_regen",
+    "grid_size": 6,
+    "num_agents": 4,
+    "max_steps": 400,
+    "obs_radius": 2,
+    "food_density": 0.3702,
+    "initial_energy": 0.85,
+    "max_energy": 1.5,
+    "setpoint": 0.8,
+    "death_threshold": 0.0,
+    "metabolic_cost": 0.0413,
+    "food_gain": 0.4397,
+    "regen_base": 6,
+    "shared_regen_gamma": 1.5,
+    "consumption_window": 25,
+    "share_amount": 0.12,
+    "share_overhead": 0.01,
+    "share_idle_cost": 0.0025,
+    "message_mode": "symbol",
+    "num_symbols": 4,
+    "message_cost": 0.0054,
+    "message_radius": 2,
+    "message_obs": true,
+    "births_enabled": true,
+    "max_population": 16,
+    "birth_threshold": 1.1048,
+    "birth_cost": 0.0367,
+    "child_endowment": 0.3146,
+    "birth_cooldown": 8,
+    "child_initial_cooldown": 20,
+    "observe_kinship": false,
+    "consumption_normalizer": "founders",
+    "food_patch_background_scale": 0.4221,
+    "food_patch_boost": 3.4087,
+    "food_patch_count": 2
+  },
+  "harness": {
+    "memory_length": 8,
+    "memory_inheritance": "copy_parent",
+    "genome": {
+      "backend": "lora",
+      "base_model": "Qwen/Qwen2.5-1.5B-Instruct",
+      "lora_rank": 8,
+      "lora_alpha": 16,
+      "target_modules": [
+        "q_proj",
+        "v_proj"
+      ],
+      "founder_sigma": 0.02,
+      "mutation_sigma": 0.002,
+      "cache_size": 64,
+      "keep_adapter_files": false
+    },
+    "render": {
+      "include_rules": true,
+      "section_order": "memory_first"
+    },
+    "log_policy": true,
+    "hidden_capture": {
+      "enabled": false,
+      "layers": [
+        7,
+        14,
+        21,
+        28
+      ],
+      "dtype": "float16"
+    }
+  },
+  "policy": {
+    "name": "llm_logit",
+    "kwargs": {
+      "model_name_or_path": "Qwen/Qwen2.5-1.5B-Instruct",
+      "backend": "vllm",
+      "label_mode": "auto_space",
+      "temperature": 1.0,
+      "backend_kwargs": {
+        "max_loras": 16,
+        "max_lora_rank": 8,
+        "max_model_len": 4096,
+        "gpu_memory_utilization": 0.85,
+        "dtype": "bfloat16",
+        "seed": 0
+      }
+    }
+  },
+  "run": {
+    "episodes": 5
+  }
+}

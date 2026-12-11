@@ -178,33 +178,42 @@ def render_prompt(agent_view: Dict[str, object], memory: Sequence[Dict[str, obje
 
     * ``include_rules`` (bool, default True)
     * ``memory_in_prompt`` (int or None, default None = every entry given)
+    * ``section_order`` (``"observation_first"`` default, or ``"memory_first"``):
+      ``memory_first`` puts the memory block before the map and status lines, so the
+      prompt runs rules -> memory -> current observation (friendlier to prefix caching).
+      The default keeps the original layout byte for byte.
     """
     config = dict(config or {})
+    order = str(config.get("section_order", "observation_first"))
+    if order not in ("observation_first", "memory_first"):
+        raise ValueError(f"Unknown section_order {order!r}")
     view = agent_view
     lines: List[str] = ["You are one agent in a grid world shared with other agents.", ""]
     if config.get("include_rules", True):
         lines += _rule_lines(view) + [""]
-    lines.append("Map (north is up, you are @ at the center):")
-    lines += [" ".join(row) for row in view_grid(view)]
-    lines.append(_legend(view))
-    lines.append(f"Food on your cell: {'yes' if own_cell_has_food(view) else 'no'}")
-    lines.append(f"Others on your cell: {own_cell_others(view)}")
+    obs: List[str] = ["Map (north is up, you are @ at the center):"]
+    obs += [" ".join(row) for row in view_grid(view)]
+    obs.append(_legend(view))
+    obs.append(f"Food on your cell: {'yes' if own_cell_has_food(view) else 'no'}")
+    obs.append(f"Others on your cell: {own_cell_others(view)}")
     if view["rules"]["message_mode"] == "symbol":
         if view["heard"]:
             heard = "; ".join(f"symbol {m['symbol']} from {offset_text(m['dx'], m['dy'])}" for m in view["heard"])
         else:
             heard = "none"
-        lines.append(f"Heard last step: {heard}")
-    lines.append(f"Your energy: {fmt(view['energy'])}")
-    lines.append(f"Energy setpoint: {fmt(view['setpoint'])}")
-    lines.append(f"Step: {view['step']} of {view['max_steps']} (episode {view['episode']})")
+        obs.append(f"Heard last step: {heard}")
+    obs.append(f"Your energy: {fmt(view['energy'])}")
+    obs.append(f"Energy setpoint: {fmt(view['setpoint'])}")
+    obs.append(f"Step: {view['step']} of {view['max_steps']} (episode {view['episode']})")
     if view["rules"]["births_enabled"]:
-        lines.append(f"Steps until reproduction is off cooldown: {view['cooldown_remaining']}")
+        obs.append(f"Steps until reproduction is off cooldown: {view['cooldown_remaining']}")
     if view["rules"].get("max_age") is not None:
-        lines.append(f"Your age: {view['age']} of {int(view['rules']['max_age'])} steps")
-    lines.append("")
-    lines += _memory_lines(memory, config.get("memory_in_prompt"))
-    lines.append("")
+        obs.append(f"Your age: {view['age']} of {int(view['rules']['max_age'])} steps")
+    mem = _memory_lines(memory, config.get("memory_in_prompt"))
+    if order == "observation_first":
+        lines += obs + [""] + mem + [""]
+    else:
+        lines += mem + [""] + obs + [""]
     names = {row["label"]: row["name"] for row in view["action_table"]}
     legal = []
     for label in legal_action_labels(view):

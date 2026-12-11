@@ -189,78 +189,141 @@ LogitsFn = Callable[[List[str]], np.ndarray]
 
 
 class LLMLogitPolicy(Policy):
-    """Scores each action label's next-token logit after the prompt, renormalized over legal actions.
+    """Action probabilities from an LLM's next-token distribution at the action-label position.
 
-    ``logits_fn(prompts) -> (batch, vocab)`` next-token logits; ``label_token_ids[i]`` is the
-    token id of action ``i``'s label. The policy sees text only: ``views`` is ignored.
+    The policy sees text only: ``views`` is always ignored. Two ways to build it:
 
-    Use :meth:`from_pretrained` to build ``logits_fn`` from a Hugging Face causal LM.
-    torch / transformers / peft are imported only inside that method.
+    * ``LLMLogitPolicy(logits_fn, label_token_ids)``: ``logits_fn(prompts) -> (batch, vocab)``
+      next-token logits for the given prompt strings (used by the CPU tests).
+    * ``LLMLogitPolicy.from_pretrained(model, action_labels, backend="transformers"|"vllm")``:
+      a scorer from :mod:`agents.llm_policy` that applies the chat template, runs each
+      prompt under its agent's LoRA adapter (``genome_ids``), and returns full-vocabulary
+      log-probabilities of the label tokens.
+
+    Probabilities: label scores are masked to legal actions and renormalised with a
+    softmax (temperature ``temperature``). ``last_diagnostics`` keeps, per row, the raw
+    label log-probabilities, the full-vocabulary mass on all label tokens and on legal
+    ones, the entropy of the returned distribution, and extra diagnostic token log-probs,
+    so a model that ignores the format is visible in the logs.
+
+    Genome adapters: the runner calls :meth:`attach_genome_source` with functions that
+    materialise a genome's adapter directory and release a dead genome. On each call the
+    policy registers adapters of genome ids it has not seen and unregisters (then
+    releases) ids no longer live. A genome id is never shared by two agents.
     """
 
-    def __init__(self, logits_fn: LogitsFn, label_token_ids: Sequence[int], temperature: float = 1.0) -> None:
+    def __init__(self, logits_fn: Optional[LogitsFn] = None, label_token_ids: Sequence[int] = (),
+                 temperature: float = 1.0, scorer=None, tokenizer=None, label_texts: Optional[Sequence[str]] = None,
+                 extra_token_ids: Sequence[int] = (), assistant_prefix: str = "Action:",
+                 system_prompt: Optional[str] = None, capture_hidden: bool = False) -> None:
+        if (logits_fn is None) == (scorer is None):
+            raise ValueError("Give exactly one of logits_fn or scorer")
         self.logits_fn = logits_fn
+        self.scorer = scorer
+        self.tokenizer = tokenizer
         self.label_token_ids = np.asarray(label_token_ids, dtype=int)
+        self.label_texts = list(label_texts) if label_texts is not None else None
+        self.extra_token_ids = [int(i) for i in extra_token_ids]
         self.temperature = float(temperature)
+        self.assistant_prefix = assistant_prefix
+        self.system_prompt = system_prompt
+        self.capture_hidden = bool(capture_hidden)
+        self.uses_genomes = scorer is not None
+        self._adapter_path_fn = None
+        self._release_fn = None
+        self.last_diagnostics: Optional[Dict[str, np.ndarray]] = None
+        self.last_hidden: Optional[np.ndarray] = None
+        self.last_score = None
 
-    def action_probs(self, prompts, masks, views=None) -> np.ndarray:
+    def attach_genome_source(self, adapter_path_fn, release_fn=None) -> None:
+        self._adapter_path_fn = adapter_path_fn
+        self._release_fn = release_fn
+
+    def _sync_adapters(self, genome_ids: Sequence[Optional[str]]) -> None:
+        if self._adapter_path_fn is None:
+            if any(g is not None for g in genome_ids):
+                raise RuntimeError("genome_ids given but no genome source attached")
+            return
+        live = {g: str(self._adapter_path_fn(g)) for g in dict.fromkeys(genome_ids) if g is not None}
+        before = set(self.scorer.adapters.registered)
+        self.scorer.sync_adapters(live)
+        if self._release_fn is not None:
+            for gid in sorted(before - set(live)):
+                self._release_fn(gid)
+
+    def chat_token_ids(self, prompts: Sequence[str]) -> List[List[int]]:
+        from agents.llm_policy import build_chat_prompt
+
+        texts = [build_chat_prompt(self.tokenizer, p, self.assistant_prefix, self.system_prompt) for p in prompts]
+        return [self.tokenizer.encode(t, add_special_tokens=False) for t in texts]
+
+    def action_probs(self, prompts, masks, views=None, genome_ids=None) -> np.ndarray:
+        from agents.llm_policy import log_softmax_rows, scores_from_label_logprobs
+
         del views  # text only
         masks = np.asarray(masks, dtype=np.float64)
         if masks.shape[1] != len(self.label_token_ids):
             raise ValueError("mask width does not match the number of action labels")
-        logits = np.asarray(self.logits_fn(list(prompts)), dtype=np.float64)
-        scores = logits[:, self.label_token_ids] / self.temperature
-        scores = np.where(masks > 0, scores, -np.inf)
-        scores -= scores.max(axis=1, keepdims=True)
-        probs = np.exp(scores)
-        return _normalize_rows(probs, masks)
+        prompts = list(prompts)
+        label_logits = None
+        extra = np.zeros((len(prompts), 0))
+        if self.scorer is None:
+            logits = np.asarray(self.logits_fn(prompts), dtype=np.float64)
+            lp_full = log_softmax_rows(logits)
+            label_lp = lp_full[:, self.label_token_ids]
+            label_logits = logits[:, self.label_token_ids]
+            if self.extra_token_ids:
+                extra = lp_full[:, self.extra_token_ids]
+            self.last_score = None
+            self.last_hidden = None
+        else:
+            gids = list(genome_ids) if genome_ids is not None else [None] * len(prompts)
+            if len(gids) != len(prompts):
+                raise ValueError("genome_ids must align with prompts")
+            self._sync_adapters(gids)
+            result = self.scorer.score(self.chat_token_ids(prompts), gids)
+            label_lp, extra, label_logits = result.label_logprobs, result.extra_logprobs, result.label_logits
+            self.last_score = result
+            self.last_hidden = result.hidden
+        diag = scores_from_label_logprobs(label_lp, masks, self.temperature)
+        diag["label_logprobs"] = label_lp
+        diag["extra_logprobs"] = extra
+        diag["label_logits"] = label_logits
+        self.last_diagnostics = diag
+        return diag["probs"]
 
     @classmethod
     def from_pretrained(
         cls,
         model_name_or_path: str,
         action_labels: Sequence[str],
-        label_prefix: str = " ",
-        adapter_path: Optional[str] = None,
-        device: str = "cpu",
+        backend: str = "transformers",
+        label_mode: str = "auto_space",
         temperature: float = 1.0,
+        system_prompt: Optional[str] = None,
+        backend_kwargs: Optional[Dict[str, object]] = None,
+        capture_layers: Optional[Sequence[int]] = None,
+        device: Optional[str] = None,
     ) -> "LLMLogitPolicy":
-        try:
-            import torch  # noqa: F401
-            from transformers import AutoModelForCausalLM, AutoTokenizer
-        except ImportError as exc:  # pragma: no cover - exercised only without the deps
-            raise ImportError(
-                "LLMLogitPolicy.from_pretrained needs the optional packages 'torch' and 'transformers'"
-            ) from exc
-        import torch
+        """Build the policy on the ``transformers`` reference or the ``vllm`` backend.
 
-        tokenizer = AutoTokenizer.from_pretrained(model_name_or_path)
-        tokenizer.padding_side = "left"
-        if tokenizer.pad_token is None:
-            tokenizer.pad_token = tokenizer.eos_token
-        model = AutoModelForCausalLM.from_pretrained(model_name_or_path).to(device)
-        if adapter_path is not None:
-            try:
-                from peft import PeftModel
-            except ImportError as exc:  # pragma: no cover
-                raise ImportError("Loading an adapter needs the optional package 'peft'") from exc
-            model = PeftModel.from_pretrained(model, adapter_path)
-        model.eval()
+        Optional dependencies are imported here; without them this raises ImportError.
+        """
+        from agents.llm_policy import LLMPolicyConfig, build_scorer_and_tokens
 
-        token_ids = []
-        for label in action_labels:
-            ids = tokenizer.encode(label_prefix + label, add_special_tokens=False)
-            if len(ids) != 1:
-                raise ValueError(f"Action label {label!r} is not a single token for this tokenizer: {ids}")
-            token_ids.append(ids[0])
-
-        def logits_fn(prompts: List[str]) -> np.ndarray:
-            batch = tokenizer(prompts, return_tensors="pt", padding=True).to(device)
-            with torch.no_grad():
-                out = model(**batch)
-            return out.logits[:, -1, :].float().cpu().numpy()
-
-        return cls(logits_fn=logits_fn, label_token_ids=token_ids, temperature=temperature)
+        kwargs = dict(backend_kwargs or {})
+        if device is not None:
+            kwargs["device"] = device
+        if capture_layers:
+            if backend != "transformers":
+                raise ValueError("Hidden-state capture is only implemented on the transformers backend")
+            kwargs["capture_layers"] = list(capture_layers)
+        cfg = LLMPolicyConfig(backend=backend, model=model_name_or_path, label_mode=label_mode,
+                              system_prompt=system_prompt, temperature=temperature, backend_kwargs=kwargs)
+        tokenizer, labels, extra_ids, scorer = build_scorer_and_tokens(cfg, action_labels)
+        return cls(scorer=scorer, tokenizer=tokenizer, label_token_ids=labels.token_ids, label_texts=labels.texts,
+                   extra_token_ids=extra_ids, temperature=temperature, system_prompt=system_prompt,
+                   capture_hidden=bool(capture_layers))
 
 
 POLICIES = {"random": RandomPolicy, "homeostatic": HomeostaticPolicy, "calibration": CalibrationPolicy}
