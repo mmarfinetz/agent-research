@@ -2,5 +2,9 @@
  "search": {
   "wall_clock_seconds": 835.7,
   "workers": 4
+ },
+ "x_search": {
+  "wall_clock_seconds": 823.6,
+  "workers": 4
  }
 }
