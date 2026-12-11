@@ -120,7 +120,72 @@ also unexplained. At the fastest measured CPU rate, 1.94 s per agent-step in bf1
 
 ## Behaviour-cloning warm start (design only; not run)
 
-<!-- BC -->
+Goal: founders that forage, move toward food and reproduce from generation 0, with heritable variation
+around that competence. Not implemented and not run.
+
+**Data.**
+- CalibrationPolicy lineage runs on c044_r08, using the smoke config's renderer: `memory_first`, memory 8,
+  rules on.
+- Eight forage ceilings, 0.8, 0.9, …, 1.5. Five runs per ceiling, 2,000 steps each.
+- Seeds disjoint from search (0–9), held-out (1000–1019) and probe (5000–5004), e.g. 7000–7039. A further
+  1–2 seeds per ceiling for validation.
+- Each live agent-step yields (prompt, scripted action label).
+
+**Sampling.**
+- About 20,000 training and 2,000 validation examples.
+- Stratified by ceiling × energy bin × food on own cell.
+- R-legal states oversampled to about 10%. They are 344 of 11,287 pooled probe states, about 3%.
+- Illegal actions are never targets. The 2% signal actions are kept as-is.
+
+**Target and loss.**
+- Cross-entropy on the scripted action's label token, over the full vocabulary, at the position after
+  `Action:`. The full-vocabulary loss keeps label mass high, unlike a loss renormalised over labels.
+- The ceiling is not in the prompt. So for energy in (0.8, 1.5], identical prompts carry *wait* from some
+  ceilings and *forage/seek* from others.
+- The model therefore learns P(wait | energy) graded by the share of ceilings below that energy. This is
+  deliberate: the population starts between restrained and greedy, and genome noise and selection can push
+  it either way.
+- The invasion test found selection on this trait to be weak (see V2_CALIBRATION_MEMO.md, "Commons tests").
+
+**Adapter.**
+- Same shape as the genomes (rank 8, alpha 16, q_proj and v_proj, 1,089,536 parameters), so it can serve
+  as the founder mean.
+- AdamW, lr 1e-4, 1 epoch, effective batch 16 by gradient accumulation, bf16.
+- One shared adapter, trained once.
+
+**Founders = BC adapter + noise.**
+- Code change needed: `LoRAGenomeBackend(founder_base=<adapter dir>)` loads the BC tensors. Founder
+  A and B = BC + N(0, founder_sigma²) from the seed chain.
+- The payload records the BC adapter's SHA-256, and replay adds the base. Children are unchanged
+  (parent + N(0, mutation_sigma²)).
+- founder_sigma must be re-swept around the BC adapter. Noise on a trained, non-zero adapter need not give
+  the TV that 0.02 gives around the base model.
+
+**Acceptance checks before any lineage run.**
+- The competence probe on held-out states, from seeds disjoint from training:
+  - P(forage | food on own cell) close to CalibrationPolicy's (≈ 0.98: it forages on food unless it signals
+    or reproduces).
+  - P(toward food | move) above the uniform-move baseline.
+  - P(reproduce | legal) well above chance.
+  - Label mass ≥ 0.99.
+- Then founder and mutation TV re-measured around the BC adapter.
+- Then one GPU lineage run with the BC adapter alone (no noise), compared with CalibrationPolicy's held-out
+  outcomes: extinction, lifespan, generations.
+
+**Caveat.** BC copies a scripted heuristic. Later heredity results would then measure change away from a
+scripted prior, not the model's own competence. That should be stated in any paper.
+
+**Cost (inputs measured on this CPU; GPU time not measured).**
+
+| Item | Basis | Cost |
+|---|---|---|
+| Data generation (40 runs) | states stage measured at 35.6 s for 5 runs, rendering every 10th step | minutes on CPU (not measured at 40 runs, every step) |
+| Training, CPU bf16, 20,000 examples, 1 epoch | 4.31 s / example measured (batch 1, ~1,090 tokens) | 86,200 s ≈ **23.9 CPU-hours** (4 threads) |
+| Training, CPU fp32 | 15.85 s / example measured | ≈ 88 CPU-hours |
+| Validation forward, 2,000 examples, bf16 | 1.94 s / example measured | ≈ 1.1 CPU-hours |
+| Probe of the BC adapter + 3 founders, 200 states, bf16 | about 2.0 s / state / model, measured in the probe | 4 × 200 × 2.0 s ≈ 0.45 CPU-hours |
+| Training on GPU | arithmetic, not a measurement: 2 × 1.31e9 non-embedding params × 1,090 tokens × 2.2 (train/forward ratio measured on CPU) ≈ 6.3e12 FLOP / example, ≈ 1.3e17 FLOP for 20,000 | GPU-hours = 20,000 × (s / example from the runbook's `bc_timing` step) / 3600; **pending GPU run** |
+
 
 ## Benchmark table — pending GPU run
 
