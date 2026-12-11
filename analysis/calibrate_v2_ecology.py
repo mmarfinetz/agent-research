@@ -363,11 +363,11 @@ def params_table(configs: Mapping[str, Mapping[str, object]]) -> pd.DataFrame:
 def stage_search(args, targets, out: Path) -> pd.DataFrame:
     rng = np.random.RandomState(args.search_rng)
     seeds = parse_seeds(args.search_seeds)
-    coarse = {f"c{i:03d}": p for i, p in enumerate(latin_hypercube(args.n_coarse, rng))}
+    coarse = {f"{args.tag}c{i:03d}": p for i, p in enumerate(latin_hypercube(args.n_coarse, rng))}
     runs = run_jobs(jobs_for(coarse, ["calibration", "random"], seeds, args.horizon), args.workers)
-    runs.to_csv(out / "coarse_runs.csv", index=False)
+    runs.to_csv(out / f"{args.tag}coarse_runs.csv", index=False)
     agg = rank(aggregate(runs, targets).merge(params_table(coarse), on="config_id"))
-    agg.to_csv(out / "coarse_configs.csv", index=False)
+    agg.to_csv(out / f"{args.tag}coarse_configs.csv", index=False)
 
     parents = agg.head(args.top_k)
     refine = {}
@@ -378,17 +378,17 @@ def stage_search(args, targets, out: Path) -> pd.DataFrame:
             refine[f"{row.config_id}_r{j:02d}"] = perturb(base, rng)
     new = {k: v for k, v in refine.items() if k not in coarse}
     runs_r = run_jobs(jobs_for(new, ["calibration", "random"], seeds, args.horizon), args.workers)
-    runs_r.to_csv(out / "refine_runs.csv", index=False)
+    runs_r.to_csv(out / f"{args.tag}refine_runs.csv", index=False)
     all_runs = pd.concat([runs, runs_r], ignore_index=True)
     agg_r = rank(aggregate(all_runs[all_runs.config_id.isin(list(refine))], targets)
                  .merge(params_table(refine), on="config_id"))
-    agg_r.to_csv(out / "refine_configs.csv", index=False)
+    agg_r.to_csv(out / f"{args.tag}refine_configs.csv", index=False)
     return agg_r
 
 
 def stage_heldout(args, targets, out: Path) -> pd.DataFrame:
-    refined = pd.read_csv(out / "refine_configs.csv")
-    top = refined.head(3)
+    pooled = pd.concat([pd.read_csv(out / name) for name in args.candidate_files.split(",")], ignore_index=True)
+    top = rank(pooled.drop_duplicates("config_id")).head(3)
     configs = {row.config_id: json.loads(row.params_json) for _, row in top.iterrows()}
     seeds = parse_seeds(args.heldout_seeds)
     runs = run_jobs(jobs_for(configs, ["calibration", "random", "homeostatic"], seeds, args.horizon), args.workers)
@@ -534,8 +534,16 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     parser.add_argument("--output-dir", default="analysis/calibration_v2")
     parser.add_argument("--config-out", default="configs/v2_1_calibrated_baseline.yaml")
     parser.add_argument("--targets-json", default=None, help="JSON object overriding DEFAULT_TARGETS")
+    parser.add_argument("--space-json", default=None,
+                        help='JSON overriding SEARCH_SPACE entries, e.g. {"max_population": [[14, 16, 20], null, "choice"]}')
+    parser.add_argument("--tag", default="", help="prefix for search output files and config ids")
+    parser.add_argument("--candidate-files", default="refine_configs.csv",
+                        help="comma-separated refine CSVs pooled for held-out top-3 selection")
     args = parser.parse_args(argv)
 
+    if args.space_json:
+        for key, (low, high, kind) in json.loads(args.space_json).items():
+            SEARCH_SPACE[key] = (tuple(low) if kind == "choice" else low, high, kind)
     targets = dict(DEFAULT_TARGETS)
     if args.targets_json:
         targets.update(json.loads(args.targets_json))
@@ -559,10 +567,10 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
             timeseries_for_chosen(args, out)
             config_out = Path(args.config_out)
             write_calibrated_config(args, out, config_out if config_out.is_absolute() else PROJECT_ROOT / config_out)
-        timings[stage] = {"wall_clock_seconds": round(time.time() - start, 1), "workers": args.workers}
-        print(f"[{stage}] {timings[stage]['wall_clock_seconds']} s", flush=True)
+        timings[f"{args.tag}{stage}"] = {"wall_clock_seconds": round(time.time() - start, 1), "workers": args.workers}
+        print(f"[{args.tag}{stage}] {timings[args.tag + stage]['wall_clock_seconds']} s", flush=True)
     (out / "timings.json").write_text(json.dumps(timings, indent=1), encoding="utf-8")
-    (out / "run_args.json").write_text(json.dumps({**vars(args), "targets": targets}, indent=1), encoding="utf-8")
+    (out / f"{args.tag}{args.stage}_run_args.json").write_text(json.dumps({**vars(args), "targets": targets}, indent=1), encoding="utf-8")
 
 
 if __name__ == "__main__":
