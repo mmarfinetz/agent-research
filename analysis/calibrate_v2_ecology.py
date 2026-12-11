@@ -171,6 +171,8 @@ def make_policy(name: str):
         return EpsilonNoisyPolicy(CalibrationPolicy(), float(name[len("calibration_eps"):]))
     if impairment_of(name)[0] is not None:
         return CalibrationPolicy()
+    if name.startswith("calibration_ceil"):
+        return CalibrationPolicy(forage_ceiling=float(name[len("calibration_ceil"):]))
     if name == "calibration":
         return CalibrationPolicy()
     if name == "homeostatic":
@@ -214,12 +216,49 @@ def hide_food(view: Dict[str, object], p: float, rng: np.random.RandomState) -> 
 def _new_diag() -> Dict[str, float]:
     keys = ("share_events", "share_own_child", "share_other_kin", "share_nonkin", "pairdist_sum", "pairdist_steps",
             "consumed_total", "consumed_busiest_patch", "consumed_in_patch", "regen_debt_sum", "patch_backlog_sum",
-            "patch_waiting_sum", "diag_steps", "forage_chosen", "forage_blocked", "food_seen", "food_hidden")
+            "patch_waiting_sum", "diag_steps", "forage_chosen", "forage_blocked", "food_seen", "food_hidden",
+            "forages_ok", "food_energy_gained", "food_energy_wasted")
     return {k: 0.0 for k in keys}
 
 
+def replay_forages(env: ViabilityWorldV2, actions: np.ndarray) -> List[Tuple[int, float, float]]:
+    """Predict this step's successful forages exactly as ``ViabilityWorldV2.step`` resolves them.
+
+    Called just before ``env.step``. Order: metabolic decay, then forages in slot order (forage does not
+    move the agent; the first forager on a food cell eats it). Returns ``(slot, gained, wasted)`` per
+    successful forage, where ``wasted = max(0, decayed_energy + food_gain - max_energy)`` is the part of
+    ``food_gain`` removed by the energy clip. Read-only.
+    """
+    food = env.food_active.copy()
+    out = []
+    for idx, agent in enumerate(env.agents):
+        if not (agent.occupied and agent.alive) or int(actions[idx]) != FORAGE_ACTION_ID:
+            continue
+        x, y = agent.position
+        if not food[x, y]:
+            continue
+        decayed = float(np.clip(agent.energy - env.metabolic_cost, env.death_threshold, env.max_energy))
+        after = float(np.clip(decayed + env.food_gain, env.death_threshold, env.max_energy))
+        out.append((idx, after - decayed, env.food_gain - (after - decayed)))
+        food[x, y] = False
+    return out
+
+
+TRAIT_DEFAULTS = {
+    "founders": "half",        # "half" | "restrained" | "greedy": founder forage ceilings
+    "restrained": None,        # ceiling of the restrained type (default: env setpoint)
+    "greedy": None,            # ceiling of the greedy type (default: env max_energy)
+    "invader": None,           # None | "greedy" | "restrained": converted at invade_step
+    "invade_step": 200,
+    "invader_frac": 0.10,      # fraction of live agents converted (rounded, at least 1)
+    "mutation_prob": 0.05,     # per birth: probability the child's ceiling moves by +/- mutation_step
+    "mutation_step": 0.05,
+    "series_every": 50,
+}
+
+
 def simulate(env_config: Mapping[str, object], episodes: int, policy_name: str, seed: int,
-             horizon: Optional[int] = None) -> Dict[str, object]:
+             horizon: Optional[int] = None, trait: Optional[Mapping[str, object]] = None) -> Dict[str, object]:
     """Run one lineage run. Returns raw logs needed by :func:`compute_metrics`.
 
     Also records diagnostics (``log["diag"]``) without changing the run: share events by recipient
@@ -233,6 +272,30 @@ def simulate(env_config: Mapping[str, object], episodes: int, policy_name: str, 
     policy = make_policy(policy_name)
     action_rng = np.random.RandomState([seed, 1])
     imp_kind, imp_p = impairment_of(policy_name)
+    # Heritable forage ceiling (harness-level trait, like a genome; the env is unchanged).
+    tr = None
+    if trait is not None:
+        tr = dict(TRAIT_DEFAULTS, **trait)
+        tr["restrained"] = float(env.setpoint if tr["restrained"] is None else tr["restrained"])
+        tr["greedy"] = float(env.max_energy if tr["greedy"] is None else tr["greedy"])
+        tr["midpoint"] = 0.5 * (tr["restrained"] + tr["greedy"])
+        trait_rng = np.random.RandomState([seed, 5])
+        assign_rng = np.random.RandomState([seed, 6])
+        founders = sorted(int(u) for u, r in env.lineage.items() if int(r["generation"]) == 0)
+        ceilings: Dict[int, float] = {}
+        if tr["founders"] == "half":
+            n_greedy = len(founders) // 2 + (seed % 2) * (len(founders) % 2)
+            order = list(assign_rng.permutation(founders))
+            for i, uid in enumerate(order):
+                ceilings[int(uid)] = tr["greedy"] if i < n_greedy else tr["restrained"]
+        else:
+            for uid in founders:
+                ceilings[uid] = tr[str(tr["founders"])]
+        trait_policies: Dict[float, CalibrationPolicy] = {}
+        trait_series: List[Dict[str, float]] = []
+        converted: List[int] = []
+        invaded_at = None
+        waste_by_uid: Dict[int, float] = {}
     forfail_rng = np.random.RandomState([seed, 3])
     percdrop_rng = np.random.RandomState([seed, 4])
     diag = _new_diag()
@@ -260,7 +323,28 @@ def simulate(env_config: Mapping[str, object], episodes: int, policy_name: str, 
                     hidden_views.append(hv)
                 views = hidden_views
             masks = env.get_action_masks()[live]
-            probs = policy.action_probs([""] * len(live), masks, views=views)
+            if tr is None:
+                probs = policy.action_probs([""] * len(live), masks, views=views)
+            else:
+                step_now = len(decisions)
+                if tr["invader"] and invaded_at is None and step_now >= int(tr["invade_step"]):
+                    uids_live = sorted(env.uid_of_slot(sl) for sl in live)
+                    k = max(1, int(round(float(tr["invader_frac"]) * len(uids_live))))
+                    for uid in assign_rng.choice(uids_live, size=min(k, len(uids_live)), replace=False):
+                        ceilings[int(uid)] = tr[str(tr["invader"])]
+                        converted.append(int(uid))
+                    invaded_at = step_now
+                if step_now % int(tr["series_every"]) == 0:
+                    cs = [ceilings[env.uid_of_slot(sl)] for sl in live]
+                    trait_series.append({"step": step_now, "live": len(cs),
+                                         "greedy": int(sum(c > tr["midpoint"] for c in cs)),
+                                         "mean_ceiling": float(np.mean(cs))})
+                probs = np.zeros_like(masks, dtype=np.float64)
+                for i, slot in enumerate(live):
+                    c = ceilings[env.uid_of_slot(slot)]
+                    if c not in trait_policies:
+                        trait_policies[c] = CalibrationPolicy(forage_ceiling=c)
+                    probs[i] = trait_policies[c].action_probs([""], masks[i:i + 1], views=[views[i]])[0]
             actions = np.full(env.num_agents, 6, dtype=int)
             for i, slot in enumerate(live):
                 actions[slot] = int(action_rng.choice(env.action_space_n, p=probs[i]))
@@ -275,8 +359,25 @@ def simulate(env_config: Mapping[str, object], episodes: int, policy_name: str, 
                 d = np.abs(positions[:, None, :] - positions[None, :, :]).sum(axis=2)
                 diag["pairdist_sum"] += float(d[np.triu_indices(len(live), 1)].mean())
                 diag["pairdist_steps"] += 1
+            predicted = replay_forages(env, actions)
             food_before = env.food_active.copy()
             _, _, done, info = env.step(actions)
+            if len(predicted) != int(info["successful_forages"]):
+                raise RuntimeError("forage replay disagrees with the environment")
+            for slot_i, gained, wasted in predicted:
+                diag["forages_ok"] += 1
+                diag["food_energy_gained"] += gained
+                diag["food_energy_wasted"] += wasted
+                if tr is not None:
+                    u = uid_by_slot[slot_i]
+                    waste_by_uid[u] = waste_by_uid.get(u, 0.0) + wasted
+            if tr is not None:
+                for event in info["births"]:
+                    c = ceilings[int(event["parent_uid"])]
+                    if trait_rng.rand() < float(tr["mutation_prob"]):
+                        c = c + float(tr["mutation_step"]) * (1 if trait_rng.rand() < 0.5 else -1)
+                        c = float(np.clip(c, tr["restrained"], tr["greedy"]))
+                    ceilings[int(event["child_uid"])] = round(c, 10)
             consumed = food_before & ~env.food_active
             for x, y in zip(*np.nonzero(consumed)):
                 pid = int(env.food_patch_ids[x, y])
@@ -319,6 +420,8 @@ def simulate(env_config: Mapping[str, object], episodes: int, policy_name: str, 
         "max_population": env.max_population,
         "num_founders": env.num_founders,
         "diag": diag,
+        **({"trait": {"ceilings": ceilings, "series": trait_series, "converted": converted, "invaded_at": invaded_at,
+                      "waste_by_uid": waste_by_uid, "cfg": tr}} if tr is not None else {}),
     }
 
 
@@ -343,6 +446,11 @@ def diagnostic_metrics(diag: Optional[Mapping[str, float]], agent_steps: int) ->
         "mean_patch_waiting_frac": ratio(diag["patch_waiting_sum"], diag["diag_steps"]),
         "forage_chosen": diag["forage_chosen"],
         "forage_blocked_frac": ratio(diag["forage_blocked"], diag["forage_chosen"]),
+        "successful_forages": diag.get("forages_ok", float("nan")),
+        "food_energy_wasted": diag.get("food_energy_wasted", float("nan")),
+        "wasted_frac_of_food_gain": ratio(diag.get("food_energy_wasted", 0.0),
+                                          diag.get("food_energy_wasted", 0.0) + diag.get("food_energy_gained", 0.0)),
+        "wasted_per_1000_agent_steps": ratio(1000.0 * diag.get("food_energy_wasted", 0.0), agent_steps),
         "food_hidden_frac": ratio(diag["food_hidden"], diag["food_seen"]),
     }
 
@@ -941,6 +1049,197 @@ def stage_graded(args, targets, out: Path) -> pd.DataFrame:
     return summary
 
 
+# ----------------------------------------------------------------------------- commons / invasion
+DEFAULT_CEILINGS = (0.8, 0.9, 1.0, 1.1, 1.2, 1.3, 1.4, 1.5)
+INVASION_CONDITIONS = {
+    "half_half": {"founders": "half", "invader": None},
+    "greedy_invades_restrained": {"founders": "restrained", "invader": "greedy"},
+    "restrained_invades_greedy": {"founders": "greedy", "invader": "restrained"},
+    "all_restrained": {"founders": "restrained", "invader": None},
+    "all_greedy": {"founders": "greedy", "invader": None},
+}
+
+
+def trait_metrics(log: Mapping[str, object]) -> Dict[str, object]:
+    """Per-type outcomes of a heritable-ceiling run.
+
+    Type: greedy if ceiling > midpoint of the two type ceilings, else restrained. Offspring, lifespan and
+    waste per completed life are computed over agents born at or after the invasion step (all agents when
+    there is no invasion), so converted individuals do not mix types within one life.
+    """
+    t = log["trait"]
+    cfg, ceilings, lineage = t["cfg"], t["ceilings"], log["lineage"]
+    greedy = {int(u): ceilings[int(u)] > cfg["midpoint"] for u in lineage}
+    offspring = {int(u): 0 for u in lineage}
+    for r in lineage.values():
+        if r["parent_uid"] is not None:
+            offspring[int(r["parent_uid"])] += 1
+    start = int(t["invaded_at"]) if t["invaded_at"] is not None else 0
+    converted = set(int(u) for u in t["converted"])
+    out: Dict[str, object] = {"invaded_at": t["invaded_at"], "n_converted": len(t["converted"])}
+    for name, flag in (("greedy", True), ("restrained", False)):
+        done = [int(u) for u, r in lineage.items() if r["death_step"] is not None
+                and int(r["birth_step"]) >= start and greedy[int(u)] == flag and int(u) not in converted]
+        out[f"{name}_n_completed"] = len(done)
+        out[f"{name}_offspring_per_completed_life"] = float(np.mean([offspring[u] for u in done])) if done else float("nan")
+        out[f"{name}_completed_lifespan"] = (float(np.mean([int(lineage[u]["death_step"]) - int(lineage[u]["birth_step"])
+                                                            for u in done])) if done else float("nan"))
+        out[f"{name}_waste_per_completed_life"] = (float(np.mean([t["waste_by_uid"].get(u, 0.0) for u in done]))
+                                                   if done else float("nan"))
+        out[f"{name}_starvation_share"] = (float(np.mean([lineage[u].get("death_cause") == "starvation" for u in done]))
+                                           if done else float("nan"))
+    g, r = out["greedy_offspring_per_completed_life"], out["restrained_offspring_per_completed_life"]
+    out["relative_offspring_greedy_over_restrained"] = float(g / r) if (r and not np.isnan(r) and not np.isnan(g)) else float("nan")
+    series = t["series"]
+    alive_end = alive_uids_at(lineage, len(log["live_after"]))
+    n_g = sum(greedy[u] for u in alive_end)
+    n_r = len(alive_end) - n_g
+    out["live_end"] = len(alive_end)
+    out["greedy_frac_end"] = float(n_g / len(alive_end)) if alive_end else float("nan")
+    out["mean_ceiling_end"] = float(np.mean([ceilings[u] for u in alive_end])) if alive_end else float("nan")
+    out["outcome"] = ("pop_extinct" if not alive_end else "greedy_fixed" if n_r == 0 else
+                      "restrained_fixed" if n_g == 0 else "coexist")
+    first = next((row for row in series if t["invaded_at"] is None or row["step"] >= int(t["invaded_at"])), None)
+    out["greedy_frac_start"] = float(first["greedy"] / first["live"]) if first and first["live"] else float("nan")
+    return out
+
+
+def commons_job(job):
+    params, kind, label, policy_name, trait, seed, horizon = job
+    env_config, episodes = build_env_config(params, horizon)
+    log = simulate(env_config, episodes, policy_name, seed, horizon=horizon, trait=trait)
+    row = {"kind": kind, "condition": label, "seed": seed}
+    row.update(compute_metrics(log))
+    series = []
+    if trait is not None:
+        row.update(trait_metrics(log))
+        series = [{"condition": label, "seed": seed, **r} for r in log["trait"]["series"]]
+    return row, series
+
+
+def stage_commons(args, targets, out: Path) -> None:
+    """Over-eating sweep (CalibrationPolicy forage ceiling) and heritable-ceiling invasion tests."""
+    chosen_id, params = chosen_params(out)
+    seeds = parse_seeds(args.heldout_seeds)
+    ceilings = [float(c) for c in (args.ceilings or ",".join(map(str, DEFAULT_CEILINGS))).split(",")]
+    trait_base = {"mutation_prob": args.mutation_prob, "mutation_step": args.mutation_step,
+                  "invade_step": args.invade_step, "invader_frac": args.invader_frac}
+    jobs = [(dict(params), "sweep", f"ceil{c}", f"calibration_ceil{c}", None, int(s), args.horizon)
+            for c in ceilings for s in seeds]
+    # Wasted food by impairment level (same seeds as the graded stage's held-out set). Level 0 is the
+    # plain CalibrationPolicy and is shared by all axes.
+    jobs += [(dict(params), "noise", f"{axis}@{lv}", f"{GRADED_AXES[axis]}{lv}" if lv > 0 else "calibration",
+              None, int(s), args.horizon)
+             for axis in GRADED_AXES for lv in EPSILON_LEVELS if lv > 0 or axis == "uniform_noise"
+             for s in seeds]
+    jobs += [(dict(params), "invasion", name, "calibration", dict(trait_base, **cond), int(s), args.horizon)
+             for name, cond in INVASION_CONDITIONS.items() for s in seeds]
+    if args.workers <= 1:
+        results = [commons_job(j) for j in jobs]
+    else:
+        with ProcessPoolExecutor(max_workers=args.workers) as pool:
+            results = list(pool.map(commons_job, jobs, chunksize=1))
+    rows = pd.DataFrame([r for r, _ in results])
+    series = pd.DataFrame([x for _, ss in results for x in ss])
+    pop_cols = ["extinct", "mean_live", "frac_steps_at_cap", "mean_completed_lifespan", "offspring_mean_completed",
+                "max_generation", "food_energy_wasted", "wasted_frac_of_food_gain", "successful_forages",
+                "mean_pairwise_distance"]
+
+    def pop_summary(g):
+        deaths = float(g.deaths.sum())
+        return {"n_seeds": int(len(g)), **{f"mean_{c}": float(g[c].mean()) for c in pop_cols},
+                "median_max_generation": float(g.max_generation.median()),
+                "starvation_share_of_deaths": float(g.starvation_deaths.sum() / deaths) if deaths else float("nan")}
+
+    sweep = rows[rows.kind == "sweep"].copy()
+    sweep["ceiling"] = sweep.condition.str[4:].astype(float)
+    sweep.to_csv(out / "commons_sweep_runs.csv", index=False)
+    sweep_summary = pd.DataFrame([{"chosen_config_id": chosen_id, "ceiling": c, **pop_summary(g)}
+                                  for c, g in sweep.groupby("ceiling")])
+    sweep_summary.to_csv(out / "commons_sweep_summary.csv", index=False)
+
+    noise = rows[rows.kind == "noise"].copy()
+    noise["axis"] = noise.condition.str.split("@").str[0]
+    noise["level"] = noise.condition.str.split("@").str[1].astype(float)
+    noise.to_csv(out / "commons_waste_by_impairment_runs.csv", index=False)
+    level0 = noise[noise.level == 0]
+    waste_rows = []
+    for axis in GRADED_AXES:
+        for lv in EPSILON_LEVELS:
+            g = level0 if lv == 0 else noise[(noise.axis == axis) & (noise.level == lv)]
+            waste_rows.append({"chosen_config_id": chosen_id, "axis": axis, "level": lv, **pop_summary(g)})
+    pd.DataFrame(waste_rows).to_csv(out / "commons_waste_by_impairment.csv", index=False)
+
+    inv = rows[rows.kind == "invasion"].copy()
+    inv.to_csv(out / "invasion_runs.csv", index=False)
+    series.to_csv(out / "invasion_series.csv", index=False)
+    summ = []
+    for name, g in inv.groupby("condition", sort=False):
+        counts = g.outcome.value_counts()
+        cond = INVASION_CONDITIONS[name]
+        rec = {"chosen_config_id": chosen_id, "condition": name, **pop_summary(g)}
+        for o in ("greedy_fixed", "restrained_fixed", "coexist", "pop_extinct"):
+            rec[f"runs_{o}"] = int(counts.get(o, 0))
+        if cond["invader"]:
+            inv_type = cond["invader"]
+            rec["invader_type"] = inv_type
+            rec["invader_present_end_runs"] = int(((g.greedy_frac_end > 0) if inv_type == "greedy"
+                                                    else (g.greedy_frac_end < 1)).sum())
+        rec["mean_n_converted"] = float(g.n_converted.mean())
+        rec["mean_greedy_frac_start"] = float(g.greedy_frac_start.mean())
+        rec["mean_greedy_frac_end"] = float(g.greedy_frac_end.mean())
+        rec["median_greedy_frac_end"] = float(g.greedy_frac_end.median())
+        rec["mean_ceiling_end"] = float(g.mean_ceiling_end.mean())
+        for t in ("greedy", "restrained"):
+            n = g[f"{t}_n_completed"]
+            w = n.where(n > 0, 0)
+            for metric in ("offspring_per_completed_life", "completed_lifespan", "waste_per_completed_life",
+                           "starvation_share"):
+                col = g[f"{t}_{metric}"]
+                ok = col.notna() & (w > 0)
+                rec[f"{t}_{metric}"] = float((col[ok] * w[ok]).sum() / w[ok].sum()) if ok.any() else float("nan")
+            rec[f"{t}_completed_lives"] = int(n.sum())
+        rel = g.relative_offspring_greedy_over_restrained.dropna()
+        rec["runs_with_both_types_completed"] = int(len(rel))
+        rec["median_relative_offspring_greedy_over_restrained"] = float(rel.median()) if len(rel) else float("nan")
+        rec["runs_greedy_offspring_higher"] = int((rel > 1).sum())
+        rec["pooled_relative_offspring_greedy_over_restrained"] = (
+            rec["greedy_offspring_per_completed_life"] / rec["restrained_offspring_per_completed_life"]
+            if rec["restrained_offspring_per_completed_life"] else float("nan"))
+        summ.append(rec)
+    pd.DataFrame(summ).to_csv(out / "invasion_summary.csv", index=False)
+
+    import matplotlib.pyplot as plt
+
+    fig, axs = plt.subplots(1, 4, figsize=(17, 3.6))
+    for ax, col, label in zip(axs, ("mean_mean_completed_lifespan", "mean_mean_live", "starvation_share_of_deaths",
+                                    "mean_food_energy_wasted"),
+                              ("mean completed lifespan", "mean live population", "starvation share of deaths",
+                               "food energy wasted per run")):
+        ax.plot(sweep_summary.ceiling, sweep_summary[col], marker="o")
+        ax.set_xlabel("CalibrationPolicy forage ceiling")
+        ax.set_ylabel(label)
+    fig.suptitle(f"Forage-ceiling sweep on held-out seeds ({chosen_id})", fontsize=10)
+    fig.tight_layout()
+    fig.savefig(out / "commons_ceiling_sweep.png", dpi=120)
+    plt.close(fig)
+    if len(series):
+        series["greedy_frac"] = series.greedy / series.live.where(series.live > 0)
+        fig, axs = plt.subplots(1, 3, figsize=(15, 3.6), sharey=True)
+        for ax, name in zip(axs, ("half_half", "greedy_invades_restrained", "restrained_invades_greedy")):
+            sub = series[series.condition == name]
+            for _, run in sub.groupby("seed"):
+                ax.plot(run.step, run.greedy_frac, color="0.6", lw=0.7)
+            m = sub.groupby("step").greedy_frac.mean()
+            ax.plot(m.index, m.values, color="k", lw=2, label="mean")
+            ax.set_title(name, fontsize=9)
+            ax.set_xlabel("step")
+        axs[0].set_ylabel("greedy fraction of live agents")
+        fig.tight_layout()
+        fig.savefig(out / "invasion_frequency.png", dpi=120)
+        plt.close(fig)
+
+
 # ----------------------------------------------------------------------------- outputs
 def timeseries_for_chosen(args, out: Path) -> None:
     chosen_id, params = chosen_params(out)
@@ -1075,7 +1374,7 @@ def write_calibrated_config(args, out: Path, path: Path) -> None:
 
 def main(argv: Optional[Sequence[str]] = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--stage", choices=["search", "heldout", "sensitivity", "outputs", "graded", "all"],
+    parser.add_argument("--stage", choices=["search", "heldout", "sensitivity", "outputs", "graded", "commons", "all"],
                         default="all")
     parser.add_argument("--space", choices=["round1", "round2"], default="round1",
                         help="round2 adds num_agents (4-8), max_age (>= 3 * birth_cooldown) and caps 8-24")
@@ -1095,6 +1394,11 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     parser.add_argument("--space-json", default=None,
                         help='JSON overriding SEARCH_SPACE entries, e.g. {"max_population": [[14, 16, 20], null, "choice"]}')
     parser.add_argument("--tag", default="", help="prefix for search output files and config ids")
+    parser.add_argument("--ceilings", default=None, help="comma-separated forage ceilings for the commons sweep")
+    parser.add_argument("--mutation-prob", type=float, default=TRAIT_DEFAULTS["mutation_prob"])
+    parser.add_argument("--mutation-step", type=float, default=TRAIT_DEFAULTS["mutation_step"])
+    parser.add_argument("--invade-step", type=int, default=TRAIT_DEFAULTS["invade_step"])
+    parser.add_argument("--invader-frac", type=float, default=TRAIT_DEFAULTS["invader_frac"])
     parser.add_argument("--graded-axes", default=None,
                         help="comma-separated subset of GRADED_AXES for the graded stage (default: all)")
     parser.add_argument("--candidate-files", default="refine_configs.csv",
@@ -1127,6 +1431,8 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
             stage_sensitivity(args, targets, out)
         elif stage == "graded":
             stage_graded(args, targets, out)
+        elif stage == "commons":
+            stage_commons(args, targets, out)
         elif stage == "outputs":
             timeseries_for_chosen(args, out)
             config_out = Path(args.config_out)

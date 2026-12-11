@@ -280,6 +280,58 @@ PARAMS = {"metabolic_cost": 0.02, "food_gain": 0.4, "regen_base": 6, "food_densi
           "child_initial_cooldown": 15, "max_population": 8, "episode_length": 50, "message_cost": 0.005}
 
 
+class TestCommonsAndTrait(unittest.TestCase):
+    def setUp(self):
+        self.env_config, self.episodes = build_env_config(PARAMS, 400)
+
+    def test_waste_accounting_and_trait_off_matches_baseline(self):
+        base = simulate(self.env_config, self.episodes, "calibration", 2, horizon=400)
+        m = compute_metrics(base)
+        self.assertGreater(m["successful_forages"], 0)
+        self.assertGreaterEqual(m["food_energy_wasted"], 0.0)
+        self.assertNotIn("trait", base)
+        # A ceiling equal to max_energy is the default CalibrationPolicy: identical trajectory.
+        top = simulate(self.env_config, self.episodes, f"calibration_ceil{self.env_config['max_energy']}", 2,
+                       horizon=400)
+        self.assertEqual(json.dumps(base["lineage"], sort_keys=True), json.dumps(top["lineage"], sort_keys=True))
+        # A monomorphic greedy trait population is also identical (mutation off).
+        tr = simulate(self.env_config, self.episodes, "calibration", 2, horizon=400,
+                      trait={"founders": "greedy", "mutation_prob": 0.0})
+        self.assertEqual(json.dumps(base["lineage"], sort_keys=True), json.dumps(tr["lineage"], sort_keys=True))
+
+    def test_trait_inheritance_mutation_and_invasion(self):
+        from analysis.calibrate_v2_ecology import trait_metrics
+        log = simulate(self.env_config, self.episodes, "calibration", 5, horizon=400,
+                       trait={"founders": "restrained", "invader": "greedy", "invade_step": 100,
+                              "invader_frac": 0.1, "mutation_prob": 0.0})
+        t = log["trait"]
+        self.assertEqual(t["invaded_at"], 100)
+        self.assertGreaterEqual(len(t["converted"]), 1)
+        for uid, r in log["lineage"].items():
+            if r["parent_uid"] is not None:
+                parent_c = t["ceilings"][int(r["parent_uid"])]
+                parent_switched = int(r["parent_uid"]) in t["converted"] and int(r["birth_step"]) < t["invaded_at"]
+                if int(uid) not in t["converted"] and not parent_switched:
+                    self.assertEqual(t["ceilings"][int(uid)], parent_c)  # no mutation -> exact inheritance
+        out = trait_metrics(log)
+        self.assertIn(out["outcome"], ("greedy_fixed", "restrained_fixed", "coexist", "pop_extinct"))
+        mut = simulate(self.env_config, self.episodes, "calibration", 5, horizon=400,
+                       trait={"founders": "half", "mutation_prob": 1.0, "mutation_step": 0.05})
+        cfg = mut["trait"]["cfg"]
+        cs = list(mut["trait"]["ceilings"].values())
+        self.assertTrue(all(cfg["restrained"] - 1e-12 <= c <= cfg["greedy"] + 1e-12 for c in cs))
+        kids = [u for u, r in mut["lineage"].items() if r["parent_uid"] is not None]
+        self.assertTrue(kids)
+        for u in kids:
+            pc = mut["trait"]["ceilings"][int(mut["lineage"][u]["parent_uid"])]
+            c = mut["trait"]["ceilings"][int(u)]
+            self.assertTrue(np.isclose(abs(c - pc), 0.05) or c in (cfg["restrained"], cfg["greedy"]))
+        again = simulate(self.env_config, self.episodes, "calibration", 5, horizon=400,
+                         trait={"founders": "half", "mutation_prob": 1.0, "mutation_step": 0.05})
+        self.assertEqual(json.dumps(mut["trait"]["ceilings"], sort_keys=True),
+                         json.dumps(again["trait"]["ceilings"], sort_keys=True))
+
+
 class TestCalibrationDeterminism(unittest.TestCase):
     def test_run_job_is_deterministic(self):
         for policy in ("calibration", "random", "homeostatic"):
