@@ -14,5 +14,9 @@
  "outputs": {
   "wall_clock_seconds": 218.4,
   "workers": 4
+ },
+ "graded": {
+  "wall_clock_seconds": 1393.9,
+  "workers": 4
  }
 }
