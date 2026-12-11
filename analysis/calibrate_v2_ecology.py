@@ -362,6 +362,9 @@ def aggregate(runs: pd.DataFrame, targets: Mapping[str, float]) -> pd.DataFrame:
         row.update({f"miss_{k}": v for k, v in misses.items()})
         row["targets_met"] = int(sum(v == 0.0 for v in misses.values()))
         row["normalized_miss_sum"] = float(sum(misses.values()))
+        margins = target_margins(row, targets)
+        row.update({f"margin_{k}": v for k, v in margins.items()})
+        row["min_margin"] = float(min(margins.values()))
         rows.append(row)
     return pd.DataFrame(rows)
 
@@ -385,8 +388,39 @@ def target_misses(row: Mapping[str, float], t: Mapping[str, float]) -> Dict[str,
     }
 
 
-def rank(agg: pd.DataFrame) -> pd.DataFrame:
-    return agg.sort_values(["targets_met", "normalized_miss_sum"], ascending=[False, True]).reset_index(drop=True)
+def target_margins(row: Mapping[str, float], t: Mapping[str, float]) -> Dict[str, float]:
+    """Normalized slack on each target (> 0 met with room, <= 0 at or past the threshold), capped at 1.
+
+    Tie-breaker only (added in round 2, before any held-out run, because 22 search
+    configs met all seven targets with a miss sum of 0): among configs with equal
+    targets met and miss sum, prefer the larger smallest margin. Each margin uses the
+    same denominator as the corresponding miss.
+    """
+    ext = row["cal_extinction_rate"]
+    pop = row["cal_mean_pop_fraction"]
+    cap = row["cal_frac_steps_at_cap"]
+    rnd = row["random_extinction_rate"]
+    div = row["cal_median_depth3_at_50" if t.get("diversity_metric", "depth3") == "depth3" else "cal_median_lineages_at_50"]
+    raw = {
+        "extinction": (t["max_extinction_rate"] - ext) / t["max_extinction_rate"],
+        "generation": (row["cal_median_max_generation"] - t["min_median_max_generation"]) / t["min_median_max_generation"],
+        "pop_low": (pop - t["min_mean_pop_fraction"]) / t["min_mean_pop_fraction"],
+        "pop_high": (t["max_mean_pop_fraction"] - pop) / (1 - t["max_mean_pop_fraction"]),
+        "cap": (t["max_frac_steps_at_cap"] - cap) / t["max_frac_steps_at_cap"],
+        "diversity": (div - t["min_median_lineages_at_50"]) / t["min_median_lineages_at_50"],
+        "random_extinction": ((0.0 if np.isnan(rnd) else rnd) - t["min_random_extinction_rate"]) / (1 - t["min_random_extinction_rate"]),
+    }
+    return {k: float(min(1.0, v)) for k, v in raw.items()}
+
+
+def rank(agg: pd.DataFrame, targets: Optional[Mapping[str, float]] = None) -> pd.DataFrame:
+    """targets_met (desc), normalized_miss_sum (asc), then min_margin (desc); stable sort."""
+    agg = agg.copy()
+    if "min_margin" not in agg or agg["min_margin"].isna().any():
+        t = dict(DEFAULT_TARGETS, **(targets or {}))
+        agg["min_margin"] = [min(target_margins(r, t).values()) for _, r in agg.iterrows()]
+    return agg.sort_values(["targets_met", "normalized_miss_sum", "min_margin"], ascending=[False, True, False],
+                           kind="mergesort").reset_index(drop=True)
 
 
 # ----------------------------------------------------------------------------- sampling
@@ -487,7 +521,7 @@ def stage_heldout(args, targets, out: Path) -> pd.DataFrame:
     """Top 3 pooled candidates (eligible to be chosen) plus optional reference configs (reported only)."""
     pooled = pd.concat([pd.read_csv(_resolve_csv(out, name)) for name in args.candidate_files.split(",")],
                        ignore_index=True)
-    top = rank(pooled.drop_duplicates("config_id")).head(3)
+    top = rank(pooled.drop_duplicates("config_id"), targets).head(3)
     configs = {row.config_id: json.loads(row.params_json) for _, row in top.iterrows()}
     roles = {cid: "candidate" for cid in configs}
     for item in filter(None, (args.reference_configs or "").split(",")):

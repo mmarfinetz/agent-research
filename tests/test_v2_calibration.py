@@ -116,6 +116,24 @@ class TestGradedHelpers(unittest.TestCase):
         self.assertEqual(fixed["max_population"], 8)
 
 
+class TestRankingTieBreak(unittest.TestCase):
+    def test_min_margin_breaks_ties_after_targets_and_misses(self):
+        from analysis.calibrate_v2_ecology import DEFAULT_TARGETS, rank, target_margins
+
+        base = {"cal_extinction_rate": 0.0, "cal_median_max_generation": 20.0, "cal_mean_pop_fraction": 0.55,
+                "cal_frac_steps_at_cap": 0.0, "cal_median_depth3_at_50": 6.0, "cal_median_lineages_at_50": 2.0,
+                "random_extinction_rate": 1.0, "targets_met": 7, "normalized_miss_sum": 0.0}
+        tight = dict(base, config_id="tight", cal_median_max_generation=11.0)  # generation margin 0.1
+        roomy = dict(base, config_id="roomy")
+        worse = dict(base, config_id="worse", targets_met=6, normalized_miss_sum=0.05)
+        m = target_margins(tight, DEFAULT_TARGETS)
+        self.assertAlmostEqual(m["generation"], 0.1)
+        self.assertAlmostEqual(m["pop_high"], (0.8 - 0.55) / 0.2 if (0.8 - 0.55) / 0.2 < 1 else 1.0)
+        self.assertEqual(max(m.values()), 1.0)  # capped
+        order = list(rank(pd.DataFrame([tight, worse, roomy]), DEFAULT_TARGETS).config_id)
+        self.assertEqual(order, ["roomy", "tight", "worse"])
+
+
 class TestCalibrationMetrics(unittest.TestCase):
     def test_lineages_alive_at(self):
         self.assertEqual(lineages_alive_at(HAND_LINEAGE, 2), 2)   # after steps 0-1: uids 0, 1
