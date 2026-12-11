@@ -9,7 +9,7 @@ import pandas as pd
 from v2_helpers import make_env, place
 from analysis.calibrate_v2_ecology import (
     ancestor_at_depth, build_env_config, child_records, compute_metrics, depth_lineages_at,
-    effective_population_size, lineages_alive_at, main, repair, run_job, simulate, variance_decomposition,
+    effective_population_size, lineages_alive_at, logistic_decomposition, main, repair, run_job, simulate,
 )
 from agents.policy import CalibrationPolicy, EpsilonNoisyPolicy, HomeostaticPolicy, RandomPolicy
 from agents.runner import LineageRunner
@@ -85,6 +85,55 @@ class TestEpsilonNoise(unittest.TestCase):
             EpsilonNoisyPolicy(CalibrationPolicy(), 1.5)
 
 
+class TestRestrictedNoiseAndImpairments(unittest.TestCase):
+    def test_noise_restricted_to_action_set(self):
+        env = make_env(births_enabled=True, max_population=5, message_mode="symbol", num_symbols=4)
+        views, masks = [env.get_agent_view(0)], env.get_action_masks()[[0]]
+        base = CalibrationPolicy().action_probs([""], masks, views)
+        move = EpsilonNoisyPolicy(CalibrationPolicy(), 0.4, [0, 1, 2, 3]).action_probs([""], masks, views)
+        legal_moves = [a for a in range(4) if masks[0, a] > 0]
+        expect = 0.6 * base
+        expect[0, legal_moves] += 0.4 / len(legal_moves)
+        np.testing.assert_allclose(move, expect)
+        noshare = EpsilonNoisyPolicy(CalibrationPolicy(), 0.4, [a for a in range(64) if a != 5]).action_probs(
+            [""], masks, views)
+        self.assertAlmostEqual(noshare[0, 5], 0.6 * base[0, 5])
+        self.assertAlmostEqual(noshare.sum(), 1.0)
+
+    def test_impairments_at_zero_match_baseline_and_bite_at_one(self):
+        from analysis.calibrate_v2_ecology import hide_food
+
+        params = {"max_age": 120, "num_agents": 4, "max_population": 8}
+        env_config, episodes = build_env_config(params, 120)
+        base = simulate(env_config, episodes, "calibration_eps0.0", 3, horizon=120)
+        for name in ("calibration_forfail0.0", "calibration_percdrop0.0", "calibration_epsmove0.0",
+                     "calibration_epsnoshare0.0"):
+            other = simulate(env_config, episodes, name, 3, horizon=120)
+            self.assertEqual(other["lineage"], base["lineage"], name)
+            self.assertEqual(other["diag"], base["diag"], name)
+        blocked = compute_metrics(simulate(env_config, episodes, "calibration_forfail1.0", 3, horizon=120))
+        self.assertEqual(blocked["foods_consumed"], 0.0)
+        self.assertEqual(blocked["forage_blocked_frac"], 1.0)
+        blind = compute_metrics(simulate(env_config, episodes, "calibration_percdrop1.0", 3, horizon=120))
+        self.assertEqual(blind["food_hidden_frac"], 1.0)
+        env = make_env(food_density=0.6)
+        view = env.get_agent_view(0)
+        hidden, seen, hid = hide_food(view, 1.0, np.random.RandomState(0))
+        self.assertEqual(seen, hid)
+        self.assertFalse(any(any(row) for row in hidden["food"]))
+        self.assertNotIn("F", "".join("".join(r) for r in hidden["cells"]))
+        self.assertTrue(any(any(row) for row in view["food"]))  # original untouched
+
+    def test_share_recipient_classification_counts_add_up(self):
+        params = {"max_age": 200, "num_agents": 6, "max_population": 12}
+        env_config, episodes = build_env_config(params, 200)
+        m = compute_metrics(simulate(env_config, episodes, "calibration_eps0.4", 1, horizon=200))
+        self.assertGreater(m["share_events"], 0)
+        self.assertEqual(m["share_own_child"] + m["share_other_kin"] + m["share_nonkin"], m["share_events"])
+        self.assertEqual(m["mean_patch_regen_debt"], 0.0)  # debt increment is 0 in this ecology
+        self.assertTrue(0.0 <= m["busiest_patch_forage_frac"] <= m["in_patch_forage_frac"] <= 1.0)
+
+
 class TestGradedHelpers(unittest.TestCase):
     def test_child_records_survival_and_censoring(self):
         log = {"lineage": {0: rec(0, None, 0, 0, None), 1: rec(1, 0, 1, 2, 5), 2: rec(2, 0, 1, 3, None),
@@ -95,18 +144,29 @@ class TestGradedHelpers(unittest.TestCase):
         self.assertEqual((rows[2]["survived"], rows[2]["censored"], rows[2]["offspring"]), (1, 0, 1))
         self.assertEqual(rows[3]["censored"], 1)  # 8 + 4 >= 10 executed steps
 
-    def test_variance_decomposition(self):
+    def test_logistic_decomposition(self):
+        from analysis.calibrate_v2_ecology import auc_score, logistic_fit
+
         rng = np.random.RandomState(0)
-        density = rng.uniform(size=400)
-        frame = pd.DataFrame({"epsilon": np.repeat([0.0, 0.4], 200), "spawn_food_density": density,
-                              "survived": (density > 0.5).astype(int), "censored": 0})
-        out = variance_decomposition(frame)
-        self.assertGreater(out["r2_density_only"], 0.7)
-        self.assertLess(out["r2_policy_only"], 0.02)
-        frame["survived"] = (frame.epsilon == 0.0).astype(int)
-        out = variance_decomposition(frame)
-        self.assertAlmostEqual(out["r2_policy_only"], 1.0)
-        self.assertLess(out["r2_density_only"], 0.02)
+        n = 4000
+        x = rng.normal(size=n)
+        y = (rng.rand(n) < 1 / (1 + np.exp(-(0.5 + 1.5 * x)))).astype(float)
+        beta = logistic_fit(y, np.column_stack([np.ones(n), x]))
+        np.testing.assert_allclose(beta, [0.5, 1.5], atol=0.15)
+        self.assertAlmostEqual(auc_score(np.array([0, 0, 1, 1]), np.array([0.1, 0.4, 0.35, 0.8])), 0.75)
+        density = rng.uniform(size=n)
+        frame = pd.DataFrame({"level": np.repeat([0.0, 0.4], n // 2), "spawn_food_density": density,
+                              "survived": (rng.rand(n) < np.where(density > 0.5, 0.9, 0.1)).astype(int), "censored": 0})
+        out = logistic_decomposition(frame)
+        self.assertGreater(out["auc_density"], 0.75)
+        self.assertLess(abs(out["auc_level"] - 0.5), 0.05)
+        self.assertGreater(out["pseudo_r2_density"], 10 * out["pseudo_r2_level"])
+        self.assertGreaterEqual(out["pseudo_r2_density_and_level"], out["pseudo_r2_density"] - 1e-9)
+        frame["survived"] = (frame.level == 0.0).astype(int)
+        frame.loc[:5, "survived"] = 0  # avoid perfect separation
+        out = logistic_decomposition(frame)
+        self.assertGreater(out["auc_level"], 0.99)
+        self.assertLess(abs(out["auc_density"] - 0.5), 0.05)
 
     def test_round2_repair(self):
         params = {"birth_cost": 0.05, "child_endowment": 0.3, "birth_threshold": 1.0, "birth_cooldown": 40,

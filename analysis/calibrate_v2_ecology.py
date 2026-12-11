@@ -131,10 +131,46 @@ def build_env_config(params: Mapping[str, object], horizon: int) -> Tuple[Dict[s
     return env, episodes
 
 
+MOVE_ACTION_IDS = (0, 1, 2, 3)
+SHARE_ACTION_ID = 5
+FORAGE_ACTION_ID = 4
+WAIT_ACTION_ID = 6
+# Graded-selection axes: name -> policy-name prefix (value appended). Level 0 is CalibrationPolicy on every axis.
+GRADED_AXES = {
+    "uniform_noise": "calibration_eps",          # uniform over all legal actions (includes share)
+    "move_noise": "calibration_epsmove",         # uniform over legal N/E/S/W only
+    "noshare_noise": "calibration_epsnoshare",   # uniform over legal actions except share
+    "forage_failure": "calibration_forfail",     # a chosen forage becomes wait with probability p
+    "perception_dropout": "calibration_percdrop",  # each visible food cell hidden from the policy with probability p
+}
+
+
+def impairment_of(name: str) -> Tuple[Optional[str], float]:
+    """``("forfail"|"percdrop", p)`` for impairment policy names, else ``(None, 0.0)``."""
+    for kind in ("forfail", "percdrop"):
+        prefix = f"calibration_{kind}"
+        if name.startswith(prefix):
+            p = float(name[len(prefix):])
+            if not 0.0 <= p <= 1.0:
+                raise ValueError(f"impairment probability out of range: {name}")
+            return kind, p
+    return None, 0.0
+
+
 def make_policy(name: str):
-    """``calibration``, ``homeostatic``, ``random``, or ``calibration_eps<value>`` (epsilon noise)."""
+    """``calibration``, ``homeostatic``, ``random``, ``calibration_eps<v>`` (uniform noise),
+    ``calibration_epsmove<v>`` (noise over moves only), ``calibration_epsnoshare<v>`` (noise over all
+    legal actions except share), ``calibration_forfail<p>`` / ``calibration_percdrop<p>`` (CalibrationPolicy;
+    the impairment is applied in :func:`simulate`)."""
+    if name.startswith("calibration_epsmove"):
+        return EpsilonNoisyPolicy(CalibrationPolicy(), float(name[len("calibration_epsmove"):]), MOVE_ACTION_IDS)
+    if name.startswith("calibration_epsnoshare"):
+        eps = float(name[len("calibration_epsnoshare"):])
+        return EpsilonNoisyPolicy(CalibrationPolicy(), eps, [a for a in range(64) if a != SHARE_ACTION_ID])
     if name.startswith("calibration_eps"):
         return EpsilonNoisyPolicy(CalibrationPolicy(), float(name[len("calibration_eps"):]))
+    if impairment_of(name)[0] is not None:
+        return CalibrationPolicy()
     if name == "calibration":
         return CalibrationPolicy()
     if name == "homeostatic":
@@ -153,13 +189,53 @@ def spawn_food_density(env: ViabilityWorldV2, position: Tuple[int, int]) -> floa
     return float(window.mean())
 
 
+def hide_food(view: Dict[str, object], p: float, rng: np.random.RandomState) -> Tuple[Dict[str, object], int, int]:
+    """Copy of ``view`` with each visible food cell (own cell included) hidden with probability ``p``.
+
+    Only the policy's input changes; the world is untouched. Returns (view, food_seen, food_hidden).
+    """
+    food = [list(row) for row in view["food"]]
+    cells = [list(row) for row in view["cells"]]
+    seen = hidden = 0
+    for px, row in enumerate(food):
+        for py, has in enumerate(row):
+            if has:
+                seen += 1
+                if rng.rand() < p:
+                    food[px][py] = False
+                    if cells[px][py] == "F":
+                        cells[px][py] = "."
+                    hidden += 1
+    out = dict(view)
+    out["food"], out["cells"] = food, cells
+    return out, seen, hidden
+
+
+def _new_diag() -> Dict[str, float]:
+    keys = ("share_events", "share_own_child", "share_other_kin", "share_nonkin", "pairdist_sum", "pairdist_steps",
+            "consumed_total", "consumed_busiest_patch", "consumed_in_patch", "regen_debt_sum", "patch_backlog_sum",
+            "patch_waiting_sum", "diag_steps", "forage_chosen", "forage_blocked", "food_seen", "food_hidden")
+    return {k: 0.0 for k in keys}
+
+
 def simulate(env_config: Mapping[str, object], episodes: int, policy_name: str, seed: int,
              horizon: Optional[int] = None) -> Dict[str, object]:
-    """Run one lineage run. Returns raw logs needed by :func:`compute_metrics`."""
+    """Run one lineage run. Returns raw logs needed by :func:`compute_metrics`.
+
+    Also records diagnostics (``log["diag"]``) without changing the run: share events by recipient
+    type, mean pairwise Manhattan distance between live agents, forages (food cells consumed) inside the
+    busiest patch of each episode, the env's ``patch_regen_debt`` and the patch regrowth backlog. For
+    impairment policies, forage failure / perception dropout draw from their own RNG streams
+    (``RandomState([seed, 3])`` / ``([seed, 4])``), so the action stream is the baseline's.
+    """
     env = ViabilityWorldV2(seed=seed, **dict(env_config))
     env.reset(seed=seed)
     policy = make_policy(policy_name)
     action_rng = np.random.RandomState([seed, 1])
+    imp_kind, imp_p = impairment_of(policy_name)
+    forfail_rng = np.random.RandomState([seed, 3])
+    percdrop_rng = np.random.RandomState([seed, 4])
+    diag = _new_diag()
     horizon = int(horizon if horizon is not None else episodes * env.max_steps)
     decisions: List[int] = []  # live agents at the start of each executed step
     live_after: List[int] = []
@@ -169,22 +245,68 @@ def simulate(env_config: Mapping[str, object], episodes: int, policy_name: str, 
         if episode > 0:
             env.start_next_episode()
         done = False
+        patch_counts: Dict[int, int] = {}
         while not done and len(decisions) < horizon:
             live = env.live_slots()
             if not live:
                 break
             views = [env.get_agent_view(slot) for slot in live]
+            if imp_kind == "percdrop" and imp_p > 0.0:
+                hidden_views = []
+                for v in views:
+                    hv, seen, hid = hide_food(v, imp_p, percdrop_rng)
+                    diag["food_seen"] += seen
+                    diag["food_hidden"] += hid
+                    hidden_views.append(hv)
+                views = hidden_views
             masks = env.get_action_masks()[live]
             probs = policy.action_probs([""] * len(live), masks, views=views)
             actions = np.full(env.num_agents, 6, dtype=int)
             for i, slot in enumerate(live):
                 actions[slot] = int(action_rng.choice(env.action_space_n, p=probs[i]))
+                if actions[slot] == FORAGE_ACTION_ID:
+                    diag["forage_chosen"] += 1
+                    if imp_kind == "forfail" and imp_p > 0.0 and forfail_rng.rand() < imp_p:
+                        actions[slot] = WAIT_ACTION_ID
+                        diag["forage_blocked"] += 1
+            uid_by_slot = {slot: env.uid_of_slot(slot) for slot in live}
+            positions = np.array([env.agents[slot].position for slot in live], dtype=float)
+            if len(live) > 1:
+                d = np.abs(positions[:, None, :] - positions[None, :, :]).sum(axis=2)
+                diag["pairdist_sum"] += float(d[np.triu_indices(len(live), 1)].mean())
+                diag["pairdist_steps"] += 1
+            food_before = env.food_active.copy()
             _, _, done, info = env.step(actions)
+            consumed = food_before & ~env.food_active
+            for x, y in zip(*np.nonzero(consumed)):
+                pid = int(env.food_patch_ids[x, y])
+                diag["consumed_total"] += 1
+                if pid >= 0:
+                    diag["consumed_in_patch"] += 1
+                    patch_counts[pid] = patch_counts.get(pid, 0) + 1
+            for donor_slot, recipient_slot in info.get("share_pairs", []):
+                donor, recipient = uid_by_slot[int(donor_slot)], uid_by_slot[int(recipient_slot)]
+                diag["share_events"] += 1
+                if env.lineage[recipient]["parent_uid"] == donor:
+                    diag["share_own_child"] += 1
+                elif recipient in env.kin_uids(donor):
+                    diag["share_other_kin"] += 1
+                else:
+                    diag["share_nonkin"] += 1
+            in_patch = env.food_patch_ids >= 0
+            if len(env.patch_regen_debt):
+                diag["regen_debt_sum"] += float(np.mean(env.patch_regen_debt))
+            if in_patch.any():
+                timers = env.food_timer[in_patch]
+                diag["patch_backlog_sum"] += float(np.clip(timers, 0, None).mean())
+                diag["patch_waiting_sum"] += float((timers > 0).mean())
+            diag["diag_steps"] += 1
             births += len(info["births"])
             for event in info["births"]:
                 spawn_density[int(event["child_uid"])] = spawn_food_density(env, tuple(event["position"]))
             decisions.append(len(live))
             live_after.append(len(env.live_slots()))
+        diag["consumed_busiest_patch"] += max(patch_counts.values()) if patch_counts else 0
         if not env.live_slots() or len(decisions) >= horizon:
             break
     return {
@@ -196,6 +318,32 @@ def simulate(env_config: Mapping[str, object], episodes: int, policy_name: str, 
         "horizon": horizon,
         "max_population": env.max_population,
         "num_founders": env.num_founders,
+        "diag": diag,
+    }
+
+
+def diagnostic_metrics(diag: Optional[Mapping[str, float]], agent_steps: int) -> Dict[str, float]:
+    """Per-run diagnostics from ``simulate``'s ``diag`` counters (NaN where undefined)."""
+    if not diag:
+        return {}
+    def ratio(a, b):
+        return float(a / b) if b else float("nan")
+    return {
+        "share_events": diag["share_events"],
+        "share_own_child": diag["share_own_child"],
+        "share_other_kin": diag["share_other_kin"],
+        "share_nonkin": diag["share_nonkin"],
+        "share_per_1000_agent_steps": ratio(1000.0 * diag["share_events"], agent_steps),
+        "mean_pairwise_distance": ratio(diag["pairdist_sum"], diag["pairdist_steps"]),
+        "foods_consumed": diag["consumed_total"],
+        "busiest_patch_forage_frac": ratio(diag["consumed_busiest_patch"], diag["consumed_total"]),
+        "in_patch_forage_frac": ratio(diag["consumed_in_patch"], diag["consumed_total"]),
+        "mean_patch_regen_debt": ratio(diag["regen_debt_sum"], diag["diag_steps"]),
+        "mean_patch_backlog_steps": ratio(diag["patch_backlog_sum"], diag["diag_steps"]),
+        "mean_patch_waiting_frac": ratio(diag["patch_waiting_sum"], diag["diag_steps"]),
+        "forage_chosen": diag["forage_chosen"],
+        "forage_blocked_frac": ratio(diag["forage_blocked"], diag["forage_chosen"]),
+        "food_hidden_frac": ratio(diag["food_hidden"], diag["food_seen"]),
     }
 
 
@@ -297,6 +445,7 @@ def compute_metrics(log: Mapping[str, object]) -> Dict[str, float]:
     out["aged_death_fraction"] = (float(sum(r.get("death_cause") == "age" for r in deaths) / len(deaths))
                                   if deaths else float("nan"))
     out["offspring_per_agent"] = float((len(lineage) - log["num_founders"]) / len(lineage))
+    out.update(diagnostic_metrics(log.get("diag"), sum(log["decisions"])))
     lifespans = [int(r["death_step"]) - int(r["birth_step"]) for r in lineage.values() if r["death_step"] is not None]
     out["mean_completed_lifespan"] = float(np.mean(lifespans)) if lifespans else float("nan")
     out["starvation_deaths"] = float(sum(r.get("death_cause") == "starvation" for r in deaths))
@@ -606,64 +755,98 @@ def child_records(log: Mapping[str, object], window: int) -> List[Dict[str, obje
     return rows
 
 
-def graded_job(job: Tuple[Dict[str, object], float, int, int]) -> Tuple[Dict[str, object], List[Dict[str, object]]]:
-    params, epsilon, seed, horizon = job
+def graded_job(job: Tuple[Dict[str, object], str, float, str, int, int]) -> Tuple[Dict[str, object], List[Dict[str, object]]]:
+    params, axis, level, policy_name, seed, horizon = job
     env_config, episodes = build_env_config(params, horizon)
-    log = simulate(env_config, episodes, f"calibration_eps{epsilon}", seed, horizon=horizon)
-    row = {"epsilon": epsilon, "seed": seed}
+    log = simulate(env_config, episodes, policy_name, seed, horizon=horizon)
+    row = {"axis": axis, "level": level, "policy_name": policy_name, "seed": seed}
     row.update(compute_metrics(log))
-    children = [{"epsilon": epsilon, "seed": seed, **c}
+    children = [{"axis": axis, "level": level, "seed": seed, **c}
                 for c in child_records(log, int(env_config["child_initial_cooldown"]))]
     return row, children
 
 
-def r_squared(y: np.ndarray, design: np.ndarray) -> float:
-    """OLS R^2 of ``y`` on ``design`` (design includes the intercept column)."""
-    coef, *_ = np.linalg.lstsq(design, y, rcond=None)
-    resid = y - design @ coef
-    total = float(np.sum((y - y.mean()) ** 2))
-    return float(1.0 - np.sum(resid ** 2) / total) if total > 0 else float("nan")
+def logistic_fit(y: np.ndarray, X: np.ndarray, max_iter: int = 100, ridge: float = 1e-8) -> np.ndarray:
+    """Maximum-likelihood logistic regression by Newton-Raphson (``X`` includes the intercept column).
+
+    A tiny ridge term keeps the Hessian invertible for separable or collinear columns.
+    """
+    beta = np.zeros(X.shape[1])
+    for _ in range(max_iter):
+        eta = np.clip(X @ beta, -30, 30)
+        mu = 1.0 / (1.0 + np.exp(-eta))
+        w = mu * (1.0 - mu)
+        grad = X.T @ (y - mu) - ridge * beta
+        hess = (X * w[:, None]).T @ X + ridge * np.eye(X.shape[1])
+        step = np.linalg.solve(hess, grad)
+        beta += step
+        if np.max(np.abs(step)) < 1e-10:
+            break
+    return beta
 
 
-def variance_decomposition(children: pd.DataFrame) -> Dict[str, float]:
-    """Share of variance in child survival explained by spawn food density vs. policy (epsilon level)."""
+def log_likelihood(y: np.ndarray, p: np.ndarray) -> float:
+    p = np.clip(p, 1e-12, 1 - 1e-12)
+    return float(np.sum(y * np.log(p) + (1 - y) * np.log(1 - p)))
+
+
+def auc_score(y: np.ndarray, score: np.ndarray) -> float:
+    """ROC AUC via the rank-sum (Mann-Whitney) statistic, ties given half credit."""
+    y = np.asarray(y, dtype=int)
+    n1, n0 = int(y.sum()), int(len(y) - y.sum())
+    if n1 == 0 or n0 == 0:
+        return float("nan")
+    ranks = pd.Series(score).rank(method="average").to_numpy()
+    return float((ranks[y == 1].sum() - n1 * (n1 + 1) / 2.0) / (n1 * n0))
+
+
+def logistic_decomposition(children: pd.DataFrame) -> Dict[str, float]:
+    """Child survival ~ spawn food density, impairment level (categorical), and both.
+
+    Reports McFadden pseudo-R^2 (1 - LL_model / LL_null) and in-sample ROC AUC for each model.
+    """
     data = children[children.censored == 0]
     y = data.survived.to_numpy(dtype=float)
     ones = np.ones((len(data), 1))
     density = data[["spawn_food_density"]].to_numpy(dtype=float)
-    levels = sorted(data.epsilon.unique())
-    dummies = np.column_stack([(data.epsilon == lv).to_numpy(dtype=float) for lv in levels[1:]]) \
-        if len(levels) > 1 else np.zeros((len(data), 0))
-    r2_density = r_squared(y, np.hstack([ones, density]))
-    r2_policy = r_squared(y, np.hstack([ones, dummies]))
-    r2_both = r_squared(y, np.hstack([ones, dummies, density]))
-    return {
-        "n_children": int(len(data)),
-        "n_censored_excluded": int((children.censored == 1).sum()),
-        "r2_density_only": r2_density,
-        "r2_policy_only": r2_policy,
-        "r2_density_and_policy": r2_both,
-        "unique_r2_density": r2_both - r2_policy,
-        "unique_r2_policy": r2_both - r2_density,
-    }
+    levels = sorted(data.level.unique())
+    dummies = (np.column_stack([(data.level == lv).to_numpy(dtype=float) for lv in levels[1:]])
+               if len(levels) > 1 else np.zeros((len(data), 0)))
+    null_ll = log_likelihood(y, np.full(len(y), y.mean()))
+    out = {"n_children": int(len(data)), "n_censored_excluded": int((children.censored == 1).sum()),
+           "survival_rate": float(y.mean())}
+    for name, X in (("density", np.hstack([ones, density])), ("level", np.hstack([ones, dummies])),
+                    ("density_and_level", np.hstack([ones, dummies, density]))):
+        beta = logistic_fit(y, X)
+        prob = 1.0 / (1.0 + np.exp(-np.clip(X @ beta, -30, 30)))
+        out[f"pseudo_r2_{name}"] = float(1.0 - log_likelihood(y, prob) / null_ll) if null_ll < 0 else float("nan")
+        out[f"auc_{name}"] = auc_score(y, prob)
+        if name == "density":
+            out["density_coef"] = float(beta[1])
+    return out
 
 
-GRADED_DECLINE_COLUMNS = ("mean_survival_steps", "mean_completed_lifespan", "mean_offspring_per_completed_life",
-                          "mean_offspring_per_agent", "child_survival_rate")
+GRADED_DECLINE_COLUMNS = ("mean_completed_lifespan", "mean_offspring_per_completed_life", "child_survival_rate",
+                          "mean_survival_steps", "mean_offspring_per_agent")
+GRADED_DIAG_COLUMNS = ("share_events", "share_own_child", "share_other_kin", "share_nonkin",
+                       "share_per_1000_agent_steps", "mean_pairwise_distance", "busiest_patch_forage_frac",
+                       "in_patch_forage_frac", "mean_patch_regen_debt", "mean_patch_backlog_steps",
+                       "mean_patch_waiting_frac", "forage_blocked_frac", "food_hidden_frac")
 
 
 def graded_summary(runs: pd.DataFrame, children: pd.DataFrame, chosen_id: str) -> pd.DataFrame:
-    """Per-epsilon summary. ``nonincreasing_<col>``: every step to a higher epsilon is <= the previous
-    value; ``strict_decline_<col>``: every step is < the previous value. Extinction and the starvation share
-    of deaths are expected to rise with epsilon (``nondecreasing_`` / ``strict_rise_``)."""
+    """Per-axis, per-level summary. ``nonincreasing_<col>``: every step to a higher level is <= the previous
+    value; ``strict_decline_<col>``: every step is <. Extinction and the starvation share of deaths are
+    expected to rise (``nondecreasing_`` / ``strict_rise_``). Flags are per axis. Diagnostics are run means."""
+    if "axis" not in runs:
+        runs = runs.assign(axis="uniform_noise", level=runs["epsilon"])
+        children = children.assign(axis="uniform_noise", level=children["epsilon"])
     rows = []
-    for eps, group in runs.groupby("epsilon"):
-        kids = children[(children.epsilon == eps) & (children.censored == 0)]
+    for (axis, level), group in runs.groupby(["axis", "level"], sort=True):
+        kids = children[(children.axis == axis) & (children.level == level) & (children.censored == 0)]
         deaths = float(group.deaths.sum()) if "deaths" in group else float("nan")
-        rows.append({
-            "chosen_config_id": chosen_id,
-            "epsilon": eps,
-            "n_seeds": int(len(group)),
+        row = {
+            "chosen_config_id": chosen_id, "axis": axis, "level": level, "n_seeds": int(len(group)),
             "extinction_rate": float(group.extinct.mean()),
             "median_survival_steps": float(group.survival_steps.median()),
             "mean_survival_steps": float(group.survival_steps.mean()),
@@ -675,51 +858,86 @@ def graded_summary(runs: pd.DataFrame, children: pd.DataFrame, chosen_id: str) -
             "mean_live": float(group.mean_live.mean()),
             "mean_births": float(group.births.mean()),
             "median_max_generation": float(group.max_generation.median()),
-        })
-    summary = pd.DataFrame(rows).sort_values("epsilon").reset_index(drop=True)
-    for col in GRADED_DECLINE_COLUMNS:
-        d = np.diff(summary[col].to_numpy())
-        summary[f"nonincreasing_{col}"] = bool(np.all(d <= 0))
-        summary[f"strict_decline_{col}"] = bool(np.all(d < 0))
-    for col in ("extinction_rate", "starvation_share_of_deaths"):
-        d = np.diff(summary[col].to_numpy())
-        summary[f"nondecreasing_{col}"] = bool(np.all(d >= 0))
-        summary[f"strict_rise_{col}"] = bool(np.all(d > 0))
+        }
+        for col in GRADED_DIAG_COLUMNS:
+            if col in group:
+                row[col] = float(group[col].mean())
+        rows.append(row)
+    summary = pd.DataFrame(rows).sort_values(["axis", "level"]).reset_index(drop=True)
+    for axis, idx in summary.groupby("axis").groups.items():
+        sub = summary.loc[idx].sort_values("level")
+        for col in GRADED_DECLINE_COLUMNS:
+            d = np.diff(sub[col].to_numpy())
+            summary.loc[idx, f"nonincreasing_{col}"] = bool(np.all(d <= 0))
+            summary.loc[idx, f"strict_decline_{col}"] = bool(np.all(d < 0))
+        for col in ("extinction_rate", "starvation_share_of_deaths"):
+            d = np.diff(sub[col].to_numpy())
+            summary.loc[idx, f"nondecreasing_{col}"] = bool(np.all(d >= 0))
+            summary.loc[idx, f"strict_rise_{col}"] = bool(np.all(d > 0))
     return summary
 
 
 def stage_graded(args, targets, out: Path) -> pd.DataFrame:
+    """Graded selection on held-out seeds: every axis in ``GRADED_AXES`` at ``EPSILON_LEVELS``.
+
+    Level 0 is plain CalibrationPolicy on every axis, so it is simulated once and shared.
+    """
     chosen_id, params = chosen_params(out)
     seeds = parse_seeds(args.heldout_seeds)
-    jobs = [(dict(params), float(eps), int(s), args.horizon) for eps in EPSILON_LEVELS for s in seeds]
+    axes = [a.strip() for a in (getattr(args, "graded_axes", None) or ",".join(GRADED_AXES)).split(",") if a.strip()]
+    jobs, shared = [], {}
+    for s in seeds:
+        jobs.append((dict(params), "__baseline__", 0.0, "calibration_eps0.0", int(s), args.horizon))
+    for axis in axes:
+        for lv in EPSILON_LEVELS:
+            if float(lv) == 0.0:
+                continue
+            for s in seeds:
+                jobs.append((dict(params), axis, float(lv), f"{GRADED_AXES[axis]}{lv}", int(s), args.horizon))
     if args.workers <= 1:
         results = [graded_job(job) for job in jobs]
     else:
         with ProcessPoolExecutor(max_workers=args.workers) as pool:
             results = list(pool.map(graded_job, jobs, chunksize=1))
-    runs = pd.DataFrame([r for r, _ in results])
-    children = pd.DataFrame([c for _, cs in results for c in cs])
+    run_rows, child_rows = [], []
+    for row, kids in results:
+        if row["axis"] == "__baseline__":
+            for axis in axes:
+                run_rows.append(dict(row, axis=axis))
+                child_rows.extend(dict(k, axis=axis) for k in kids)
+        else:
+            run_rows.append(row)
+            child_rows.extend(kids)
+    runs, children = pd.DataFrame(run_rows), pd.DataFrame(child_rows)
     runs.to_csv(out / "graded_runs.csv", index=False)
     children.to_csv(out / "graded_children.csv", index=False)
     summary = graded_summary(runs, children, chosen_id)
     summary.to_csv(out / "graded_summary.csv", index=False)
+    env_config = build_env_config(params, args.horizon)[0]
+    variance = pd.DataFrame([
+        {"chosen_config_id": chosen_id, "axis": axis, "survival_window_steps": int(env_config["child_initial_cooldown"]),
+         **logistic_decomposition(children[children.axis == axis])}
+        for axis in axes])
+    variance.to_csv(out / "graded_variance.csv", index=False)
     import matplotlib.pyplot as plt
 
-    fig, axes = plt.subplots(1, 4, figsize=(16, 3.6))
-    for ax, col, label in zip(axes, ("mean_completed_lifespan", "mean_offspring_per_completed_life",
-                                     "child_survival_rate", "starvation_share_of_deaths"),
-                              ("mean completed lifespan (steps)", "offspring per completed life",
-                               "child survival rate", "starvation share of deaths")):
-        ax.plot(summary.epsilon, summary[col], marker="o")
-        ax.set_xlabel("epsilon (uniform-noise share)")
+    cols = ("mean_completed_lifespan", "mean_offspring_per_completed_life", "child_survival_rate",
+            "starvation_share_of_deaths")
+    labels = ("mean completed lifespan (steps)", "offspring per completed life", "child survival rate",
+              "starvation share of deaths")
+    fig, axs = plt.subplots(1, 4, figsize=(17, 3.8))
+    styles = ["-", "--", "-.", ":", (0, (5, 1))]
+    for ax, col, label in zip(axs, cols, labels):
+        for i, axis in enumerate(axes):
+            sub = summary[summary.axis == axis].sort_values("level")
+            ax.plot(sub.level, sub[col], marker="o", linestyle=styles[i % len(styles)], label=axis)
+        ax.set_xlabel("level (noise share or impairment probability)")
         ax.set_ylabel(label)
-    fig.suptitle(f"Graded selection: CalibrationPolicy + epsilon noise, held-out seeds ({chosen_id})", fontsize=10)
+    axs[0].legend(fontsize=7)
+    fig.suptitle(f"Graded selection axes on held-out seeds ({chosen_id}); level 0 = CalibrationPolicy", fontsize=10)
     fig.tight_layout()
     fig.savefig(out / "chosen_graded_selection.png", dpi=120)
     plt.close(fig)
-    pd.DataFrame([{"chosen_config_id": chosen_id, "survival_window_steps": int(
-        build_env_config(params, args.horizon)[0]["child_initial_cooldown"]), **variance_decomposition(children)}]
-    ).to_csv(out / "graded_variance.csv", index=False)
     return summary
 
 
@@ -877,6 +1095,8 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     parser.add_argument("--space-json", default=None,
                         help='JSON overriding SEARCH_SPACE entries, e.g. {"max_population": [[14, 16, 20], null, "choice"]}')
     parser.add_argument("--tag", default="", help="prefix for search output files and config ids")
+    parser.add_argument("--graded-axes", default=None,
+                        help="comma-separated subset of GRADED_AXES for the graded stage (default: all)")
     parser.add_argument("--candidate-files", default="refine_configs.csv",
                         help="comma-separated refine CSVs pooled for held-out top-3 selection")
     args = parser.parse_args(argv)

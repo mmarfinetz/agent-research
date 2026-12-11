@@ -166,23 +166,35 @@ class CalibrationPolicy(HomeostaticPolicy):
 
 
 class EpsilonNoisyPolicy(Policy):
-    """Mix a base policy with uniform-over-legal noise: ``(1 - epsilon) * base + epsilon * uniform``.
+    """Mix a base policy with uniform noise: ``(1 - epsilon) * base + epsilon * uniform``.
 
+    The uniform part covers the legal actions, or only the legal actions in
+    ``noise_action_ids`` when given (e.g. movement only, or everything except share). If a
+    row has no legal action in that set, the row is the base distribution unchanged.
     Used for graded-selection checks. ``epsilon = 0`` returns the base probabilities unchanged.
     """
 
-    def __init__(self, base: Policy, epsilon: float) -> None:
+    def __init__(self, base: Policy, epsilon: float, noise_action_ids: Optional[Sequence[int]] = None) -> None:
         if not 0.0 <= float(epsilon) <= 1.0:
             raise ValueError("epsilon must be in [0, 1]")
         self.base = base
         self.epsilon = float(epsilon)
+        self.noise_action_ids = None if noise_action_ids is None else sorted({int(a) for a in noise_action_ids})
 
     def action_probs(self, prompts, masks, views=None) -> np.ndarray:
         probs = self.base.action_probs(prompts, masks, views=views)
         if self.epsilon == 0.0:
             return probs
-        uniform = RandomPolicy().action_probs(prompts, masks)
-        return _normalize_rows((1.0 - self.epsilon) * probs + self.epsilon * uniform, masks)
+        masks = np.asarray(masks, dtype=np.float64)
+        noise_mask = (masks > 0).astype(np.float64)
+        if self.noise_action_ids is not None:
+            allowed = np.zeros(masks.shape[1], dtype=np.float64)
+            allowed[[a for a in self.noise_action_ids if a < masks.shape[1]]] = 1.0
+            noise_mask = noise_mask * allowed
+        counts = noise_mask.sum(axis=1, keepdims=True)
+        uniform = np.divide(noise_mask, counts, out=np.zeros_like(noise_mask), where=counts > 0)
+        eps = np.where(counts > 0, self.epsilon, 0.0)
+        return _normalize_rows((1.0 - eps) * probs + eps * uniform, masks)
 
 
 LogitsFn = Callable[[List[str]], np.ndarray]
