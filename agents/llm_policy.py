@@ -259,6 +259,7 @@ class TransformersScorer:
                     input_ids=input_ids.to(self.device), attention_mask=mask.to(self.device),
                     position_ids=position_ids.to(self.device), adapter_names=names,
                     output_hidden_states=self.capture_layers is not None, use_cache=False,
+                    logits_to_keep=1,  # only the last position is scored; skips the lm_head on the rest
                 )
             logits = out.logits[:, -1, :].float()
             logz = torch.logsumexp(logits, dim=-1, keepdim=True)
