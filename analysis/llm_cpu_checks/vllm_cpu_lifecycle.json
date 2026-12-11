@@ -1,0 +1,32 @@
+{
+ "versions": {
+  "vllm": "0.35.0",
+  "torch": "2.14.0+cpu",
+  "transformers": "5.25.1",
+  "peft": "0.22.0"
+ },
+ "device": "cpu",
+ "dtype": "float32",
+ "model": "Qwen/Qwen2.5-1.5B-Instruct",
+ "lifecycle": {
+  "actions": "scripted",
+  "steps": 9,
+  "births": 3,
+  "deaths": 6,
+  "adapters_added": 6,
+  "adapters_removed": 0,
+  "registered_always_equals_live": true,
+  "registered_always_in_engine": true,
+  "max_engine_adapters": 6,
+  "adapter_dirs_on_disk_at_end": 6,
+  "registered_at_end": 6,
+  "engine_adapters_after_release": 0
+ },
+ "prefix_cache": {
+  "cached_tokens": 23936,
+  "prompt_tokens": 43566,
+  "hit_rate": 0.5494192719092871,
+  "section_order": "memory_first"
+ },
+ "wall_seconds": 304.5768519860012
+}
