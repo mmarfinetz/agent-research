@@ -1,0 +1,88 @@
+{
+ "model": "Qwen/Qwen2.5-1.5B-Instruct",
+ "dtype": "float32",
+ "device": "cpu",
+ "torch": "2.15.0+cpu",
+ "threads": 4,
+ "n_states": 200,
+ "prompt_tokens": {
+  "mean": 1090.985,
+  "max": 1136
+ },
+ "founder_sigma": 0.02,
+ "mutation_sigma": 0.002,
+ "genome_seed": 0,
+ "seconds_per_model": {
+  "base": 1383.9163458370003
+ },
+ "seconds_per_state": {
+  "base": 6.919581729185001
+ },
+ "models": {
+  "base": {
+   "n_states": 200,
+   "p_forage_given_food_own": 0.0036274332892220133,
+   "n_food_own": 100,
+   "p_forage_given_no_food_own": 0.006664943386235369,
+   "n_no_food_own": 100,
+   "p_toward_food_given_no_food_own_food_visible": 0.39070636237158696,
+   "n_toward_states": 92,
+   "p_move_given_no_food_own_food_visible": 0.9845478815946241,
+   "p_toward_given_move": 0.3970233037795674,
+   "p_reproduce_given_legal": 0.009732742782051851,
+   "n_reproduce_legal": 7,
+   "label_mass_mean": 0.9989517943277636,
+   "label_mass_min": 0.9979623021976474,
+   "mean_probs": [
+    0.2505,
+    0.2463,
+    0.3305,
+    0.1596,
+    0.0051,
+    0.0055,
+    0.002,
+    0.0003,
+    0.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "chance": {
+    "p_forage_given_food_own": 0.0956818181818182,
+    "p_toward": 0.15189393939393941,
+    "p_toward_given_uniform_over_legal_moves": 0.39402173913043476,
+    "p_reproduce_given_legal": 0.0865800865800866
+   },
+   "by_energy_bin": {
+    "[0.0,0.4)": {
+     "p_forage_given_food_own": 0.0015062041567056098,
+     "p_forage_given_no_food_own": 0.0031273973084882376,
+     "p_toward": 0.40059276713367575,
+     "p_wait": 0.0018985501443183118,
+     "label_mass_mean": 0.9989888715566057
+    },
+    "[0.4,0.8)": {
+     "p_forage_given_food_own": 0.0026356823218967596,
+     "p_forage_given_no_food_own": 0.0032129630567855,
+     "p_toward": 0.3875034363310179,
+     "p_wait": 0.0015934108888164852,
+     "label_mass_mean": 0.9989855755223062
+    },
+    "[0.8,1.2)": {
+     "p_forage_given_food_own": 0.00596866904701228,
+     "p_forage_given_no_food_own": 0.008107673827413807,
+     "p_toward": 0.3562558015640251,
+     "p_wait": 0.0029133811260509323,
+     "label_mass_mean": 0.9988596470979807
+    },
+    "[1.2,1.5]": {
+     "p_forage_given_food_own": 0.004399177631273408,
+     "p_forage_given_no_food_own": 0.01221173935225393,
+     "p_toward": 0.41704299027171304,
+     "p_wait": 0.0015509171460368907,
+     "label_mass_mean": 0.9989730831341624
+    }
+   }
+  }
+ }
+}
