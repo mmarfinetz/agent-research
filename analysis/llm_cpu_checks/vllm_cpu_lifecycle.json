@@ -10,11 +10,11 @@
  "model": "Qwen/Qwen2.5-1.5B-Instruct",
  "lifecycle": {
   "actions": "scripted",
-  "steps": 9,
-  "births": 3,
-  "deaths": 6,
-  "adapters_added": 6,
-  "adapters_removed": 0,
+  "steps": 30,
+  "births": 14,
+  "deaths": 12,
+  "adapters_added": 17,
+  "adapters_removed": 11,
   "registered_always_equals_live": true,
   "registered_always_in_engine": true,
   "max_engine_adapters": 6,
@@ -23,10 +23,10 @@
   "engine_adapters_after_release": 0
  },
  "prefix_cache": {
-  "cached_tokens": 23936,
-  "prompt_tokens": 43566,
-  "hit_rate": 0.5494192719092871,
+  "cached_tokens": 60544,
+  "prompt_tokens": 157485,
+  "hit_rate": 0.384442962821856,
   "section_order": "memory_first"
  },
- "wall_seconds": 304.5768519860012
+ "wall_seconds": 1289.927096386
 }
