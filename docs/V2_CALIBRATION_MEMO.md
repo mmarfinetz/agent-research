@@ -6,7 +6,12 @@ Date: 2026-12-11
 
 Find `ViabilityWorldV2` settings under which a population sustains many generations of turnover with real selection pressure, before LLM agents (with inherited LoRA adapters) are run in it. Every number below comes from a run executed for this memo. Recommendations are kept in a separate section.
 
-**Bottom line.**
+> **Round 2 (below, "Round 2: ageing, founder count, diversity targets") supersedes the chosen config.**
+> Round 2 adds `max_age` and the founder count to the search, replaces the founder-lineage target with
+> depth-3 lineages, and chooses `c044_r08` (`configs/v2_1r2_calibrated_ageing.yaml`), which meets all 7
+> targets on the held-out seeds. The round-1 sections are kept unchanged as the record of that search.
+
+**Bottom line (round 1).**
 
 - The chosen config `x_c011` meets 6 of the 7 proposed targets on the 20 held-out seeds.
 - It **misses the generation target**: the median highest generation is 8.5, against a target of ≥10.
@@ -216,3 +221,195 @@ python analysis/calibrate_v2_ecology.py --stage search --search-seeds 0-9 --hori
 python analysis/calibrate_v2_ecology.py --stage search --tag x_ --search-seeds 0-9 --horizon 2000 --n-coarse 80 --top-k 4 --n-refine-per 10 --search-rng 1 --space-json '{"max_population": [[14, 16, 20, 24], null, "choice"]}'
 for st in heldout sensitivity outputs; do python analysis/calibrate_v2_ecology.py --stage $st --search-seeds 0-9 --heldout-seeds 1000-1019 --horizon 2000 --candidate-files refine_configs.csv,x_refine_configs.csv; done
 ```
+
+
+---
+
+# Round 2: ageing, founder count, diversity targets
+
+Researcher decisions applied: `max_age` added to V2 (default off; equivalence test still passes) and searched
+under `max_age >= 3 x birth_cooldown`; founder count searched over 4-8; horizon kept at 2,000 steps; the
+round-1 high-turnover config confirmed on held-out seeds; T6 replaced by a genetic-diversity target;
+graded-selection checks added. No V2 mechanics other than `max_age` were changed. Every number below comes
+from runs executed for this memo.
+
+## Round-2 targets
+
+| # | Target | Threshold | Change from round 1 |
+|---|---|---|---|
+| T1 | Calibration-policy extinction rate | < 0.10 | — |
+| T2 | Median highest generation at 2,000 steps | ≥ 10 | re-evaluated with ageing |
+| T3/T4 | Mean population fraction | 0.30-0.80 | — |
+| T5 | Fraction of steps at the cap | < 0.25 | — |
+| T6 | Median distinct living lineages at ancestor depth 3, at 50% of the run | ≥ 2 | **replaces** founder lineages ≥ 2 |
+| T7 | Random-policy extinction rate | ≥ 0.80 | — |
+
+The T6 threshold (≥ 2) was carried over from the founder-lineage target by analogy; it is a proposal for
+the researcher to confirm. Founder lineages alive at 50% and effective population size
+(`Ne = (4N-2)/(Vk+2)`, `N` = mean live population, `Vk` = variance of lifetime offspring among completed
+lives) are reported, not targets.
+
+Ranking: targets met (desc), then normalized miss sum (asc), then — added before any held-out run, because
+many configs tied at a miss sum of 0 — the smallest normalized margin to any threshold (desc).
+
+## Round-2 search (search seeds 0-9)
+
+- 150 coarse + 60 refined configs (210 unique), each on 10 seeds under CalibrationPolicy and RandomPolicy.
+- Configs meeting all 7 targets: 7 of 150 coarse; 39 of 210 overall. (An earlier commit message and chat
+  update said 22; the correct count is 39.)
+- Targets met, all 210: 3 → 63 configs, 4 → 21, 5 → 40, 6 → 47, 7 → 39.
+- Top three by the ranking, sent to held-out: `c044` (min margin 0.956), `c044_r08` (0.915), `c003_r03` (0.852).
+
+## Round-2 held-out confirmation (seeds 1000-1019, all three policies)
+
+| Config | Role | Founders | `max_age` | Cap | Targets met | Extinction | Median gen | Pop fraction | At cap | Depth-3 @50% | Founder lineages @50% | Ne (median) | Random ext. |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| **c044_r08** | candidate | 7 | 261 | 20 | **7** | 0.00 | 24.0 | 0.587 | 0.024 | 7.0 | 1.0 | 10.81 | 0.95 |
+| c003_r03 | candidate | 4 | 298 | 12 | 7 | 0.05 | 18.5 | 0.517 | 0.016 | 4.0 | 1.0 | 4.96 | 1.00 |
+| c044 | candidate | 7 | 303 | 20 | 6 | 0.00 | 21.0 | 0.576 | 0.028 | 6.5 | 1.0 | 10.09 | **0.70** (misses T7) |
+| c089_r03 | reference (round-1 high turnover, no ageing) | 4 (round-1 default) | off | 12 | 7 | 0.00 | 20.5 | 0.705 | 0.203 | 5.0 | 1.0 | 9.93 | 1.00 |
+
+- **Chosen: `c044_r08`** (best held-out candidate under the fixed ranking). Full parameters are in
+  `configs/v2_1r2_calibrated_ageing.yaml`; `share_amount` is 0.12 (unchanged default), `episode_length` 200
+  (10 episodes per 2,000-step run), grid 6x6.
+- **Generation target at 2,000 steps with ageing:** met. Median 24.0, range 20-29 across the 20 held-out seeds
+  (round 1 `x_c011`: 8.5).
+- **Decision 4 (round-1 high-turnover config `c089_r03`):** meets all 7 targets on held-out seeds as well, but
+  spends 0.203 of steps at the cap (T5 threshold 0.25) and keeps a founder alive at the end in the median run.
+- **Selection gap (c044_r08):** random-policy extinction 0.95 vs 0.00; median survival 731 vs 2,000 steps
+  (gap 1,269). HomeostaticPolicy (never reproduces) goes extinct in 20/20 runs under every ageing config, and
+  in 0/20 under `c089_r03`.
+- **Turnover (c044_r08, held-out, CalibrationPolicy):** founders alive at end 0 in all 20 runs, every founder
+  dies at step 261 (age); agents ever 240.4 per run (190-283); deaths 229.65, of which 17.15 by age; median
+  lifespan of the dead 77.5 steps (mean of per-run medians); minimum generation alive at the end 19.25 (mean over runs).
+- **Cost proxy:** live agent-steps per lineage run 23,464.2 mean, 27,845 max (round 1 `x_c011`: 17,329.95 / 19,903).
+
+## Round-2 sensitivity (±20%, one at a time, search seeds 0-9)
+
+25 of 26 variants keep T1-T6; 24 of 26 keep all 7. Breaks:
+
+- `metabolic_cost` −20%: 5 targets — steps at cap 0.271 (T5) and random extinction 0.70 (T7).
+- `food_gain` +20%: 6 targets — random extinction 0.70 (T7).
+
+Across all 27 runs (base + variants) median generation ranged 17.5-27.5 and live agent-steps 17,865-31,962.9.
+
+## Graded selection: what CalibrationPolicy noise and impairment do (c044_r08, held-out seeds)
+
+Five axes, each at level 0, 0.1, 0.2, 0.4; level 0 is plain CalibrationPolicy (simulated once per seed
+and shared by every axis). 20 seeds per level, 2,000 steps.
+
+- `uniform_noise`: `(1-p)·policy + p·uniform` over legal actions (includes share).
+- `move_noise`: the noise covers legal N/E/S/W only.
+- `noshare_noise`: the noise covers every legal action except share.
+- `forage_failure`: a chosen forage becomes wait with probability p (own RNG stream).
+- `perception_dropout`: each visible food cell, own cell included, is hidden from the policy with probability
+  p (own RNG stream; the world is unchanged).
+
+Measured (means over 20 runs; child survival = alive 35 steps after birth, censored children excluded):
+
+| Axis | p | Completed lifespan | Offspring / completed life | Child survival | Starvation share of deaths | Mean live | Median gen |
+|---|---|---|---|---|---|---|---|
+| (all) | 0 | 98.4 | 0.968 | 0.770 | 0.925 | 11.73 | 24.0 |
+| uniform_noise | 0.1 / 0.2 / 0.4 | 226.2 / 242.1 / 247.9 | 1.013 / 1.022 / 1.021 | 0.918 / 0.953 / 0.960 | 0.184 / 0.094 / 0.060 | 19.74 / 19.73 / 19.71 | 17 / 16 / 15.5 |
+| move_noise | 0.1 / 0.2 / 0.4 | 233.9 / 243.9 / 250.2 | 1.016 / 1.021 / 1.026 | 0.904 / 0.934 / 0.958 | 0.136 / 0.082 / 0.050 | 19.72 / 19.73 / 19.72 | 17 / 16.5 / 17 |
+| noshare_noise | 0.1 / 0.2 / 0.4 | 222.5 / 235.5 / 245.9 | 1.016 / 1.013 / 1.024 | 0.874 / 0.907 / 0.943 | 0.200 / 0.124 / 0.071 | 19.73 / 19.73 / 19.71 | 16 / 16.5 / 16 |
+| forage_failure | 0.1 / 0.2 / 0.4 | 99.6 / 108.9 / 131.3 | 0.971 / 0.979 / 0.991 | 0.760 / 0.731 / 0.742 | 0.917 / 0.865 / 0.749 | 13.39 / 15.90 / 17.96 | 24 / 23 / 22 |
+| perception_dropout | 0.1 / 0.2 / 0.4 | 230.0 / 241.4 / 249.5 | 1.014 / 1.020 / 1.025 | 0.893 / 0.925 / 0.955 | 0.159 / 0.096 / 0.055 | 19.73 / 19.73 / 19.71 | 17 / 17 / 16.5 |
+
+Extinction was 0 at every level of every axis, so run survival is 2,000 steps throughout.
+
+**Monotone-decline check (completed lifespan, offspring per completed life, child survival): not met on any
+axis.** Completed lifespan and offspring per completed life rise with p on every axis. Child survival rises on
+the four noise/dropout axes; under forage failure it falls from 0.770 to 0.731 at p = 0.2 and is 0.742 at
+p = 0.4 (not monotone).
+
+**Diagnostics** (means per run):
+
+| Axis | p | Share events | → own child / other kin / non-kin | Mean pairwise distance | Busiest-patch forage fraction | Forage in any patch | Patch regen debt | Patch backlog (steps/cell) |
+|---|---|---|---|---|---|---|---|---|
+| (all) | 0 | 0 | 0 / 0 / 0 | 1.455 | 0.321 | 0.489 | 0 | 1.97 |
+| uniform_noise | 0.1 / 0.2 / 0.4 | 274.4 / 553.3 / 1095.2 | 9.9/11.6/252.9 · 19.3/21.2/512.8 · 37.3/36.2/1021.7 | 3.22 / 3.41 / 3.57 | 0.283 / 0.276 / 0.270 | 0.467 / 0.457 / 0.453 | 0 | 2.32 / 2.18 / 2.11 |
+| move_noise | 0.1 / 0.2 / 0.4 | 0 | — | 3.40 / 3.56 / 3.71 | 0.274 / 0.267 / 0.263 | 0.457 / 0.450 / 0.445 | 0 | 2.23 / 2.07 / 1.83 |
+| noshare_noise | 0.1 / 0.2 / 0.4 | 0 | — | 3.23 / 3.42 / 3.58 | 0.282 / 0.273 / 0.271 | 0.467 / 0.459 / 0.455 | 0 | 2.37 / 2.23 / 2.16 |
+| forage_failure | 0.1 / 0.2 / 0.4 | 0 | — | 1.50 / 1.74 / 2.05 | 0.317 / 0.311 / 0.309 | 0.485 / 0.482 / 0.481 | 0 | 1.99 / 2.12 / 2.07 |
+| perception_dropout | 0.1 / 0.2 / 0.4 | 0 | — | 3.24 / 3.30 / 3.35 | 0.278 / 0.281 / 0.284 | 0.464 / 0.466 / 0.467 | 0 | 2.27 / 2.18 / 2.00 |
+
+- Pairwise distance is Manhattan distance between live agents, averaged over pairs then steps. The busiest-patch
+  fraction is food cells consumed in the most-foraged patch of each episode over all food cells consumed.
+- The env's `patch_regen_debt` is 0 throughout because `shared_regen_patch_debt_increment` is 0 in this
+  ecology (patch debt is off). The backlog column is a separate measure: the mean remaining regrowth timer over
+  patch cells.
+- The forage-failure and perception-dropout checks behaved as specified: the blocked fraction of chosen forages
+  was 0.0996 / 0.1999 / 0.4009 and the hidden fraction of visible food cells 0.0999 / 0.2000 / 0.4000.
+
+**What this shows (measured):**
+
+- CalibrationPolicy never shares (0 share events at p = 0). Uniform noise adds shares, about 92-93% to non-kin.
+- Noise restricted to moves, which adds no shares, gives the same rise in lifespan and child survival as
+  uniform noise. So sharing is not what drives the rise.
+- At p = 0 live agents sit 1.455 cells apart on average (6x6 grid, mean 11.7 live) and 92.5% of deaths are
+  starvation. Every perturbation that changes movement choices (any noise, perception dropout) raises pairwise
+  distance to 3.2-3.7, lowers the busiest-patch share, cuts starvation to 5-20% of deaths, and fills the
+  population to about 19.7 of 20, with 0.89-0.91 of steps at the cap (0.024 at p = 0; the T5 threshold is 0.25).
+- Forage failure leaves movement deterministic and moves pairwise distance less (1.46 → 2.05), yet it also
+  raises lifespan (98.4 → 131.3), the mean live population (11.7 → 18.0) and the fraction of steps at the cap
+  (0.024 → 0.065 / 0.262 / 0.520).
+
+**CalibrationPolicy is not a competence ceiling in this ecology.** Every degradation tested, including
+withholding forages and hiding food, lengthens lives at the population level. A graded-selection check built
+on "CalibrationPolicy minus something" therefore cannot show selection here. Untested explanations, for the
+researcher: deterministic agents converge on the same cells (crowding), and satiated agents forage up to
+`max_energy`, so food is eaten when the energy gain is partly clipped while the global consumption window
+lengthens regrowth for everyone. Neither was measured directly.
+
+**Variance in child survival (logistic regression; in-sample).** Child survival is modelled on spawn food
+density (fraction of food cells in the 5x5 window after the birth step), on the impairment level
+(categorical), and on both. Children: 14,490-20,891 per axis; censored and excluded: 111-331.
+
+| Axis | Pseudo-R² density | AUC density | Pseudo-R² level | AUC level | Pseudo-R² both | AUC both |
+|---|---|---|---|---|---|---|
+| uniform_noise | 0.017 | 0.593 | 0.092 | 0.711 | 0.123 | 0.758 |
+| move_noise | 0.016 | 0.589 | 0.075 | 0.692 | 0.107 | 0.739 |
+| noshare_noise | 0.023 | 0.609 | 0.049 | 0.656 | 0.084 | 0.711 |
+| forage_failure | 0.033 | 0.628 | 0.001 | 0.522 | 0.034 | 0.630 |
+| perception_dropout | 0.017 | 0.594 | 0.066 | 0.682 | 0.096 | 0.726 |
+
+McFadden pseudo-R². AUC does not give direction: on the noise and dropout axes the level predicts *higher*
+survival at higher p (see the table above). The density coefficient is positive on every axis (2.52-3.66 per
+unit density). The linear-R² decomposition reported earlier is superseded.
+
+**Bug found and fixed during this work (calibration script, not V2):** the graded summary's monotonic flags
+were inverted (they reported increases as declines). Fixed with a regression test before the results above.
+
+## Round-2 limitations
+
+- One horizon (2,000 steps) and one scripted competent policy. The targets were met by CalibrationPolicy, and
+  the graded checks show that policy is beaten by its own noisy and impaired variants in this ecology.
+- Under every noisy or dropout variant the population sits at 19.7 of 20 slots and 0.89-0.91 of steps at the
+  cap, so an LLM population that disperses better than CalibrationPolicy may run at the cap and fail T5.
+- No ecology parameter was changed in response to the graded results (per instruction).
+- T6 threshold carried over by analogy (needs approval). Ne uses the stationary-population formula.
+
+## Round-2 compute (4 CPU workers)
+
+| Stage | Wall clock (s) | Lineage runs |
+|---|---|---|
+| search | 1,599.4 | 4,200 (3,000 coarse + 1,200 refine) |
+| held-out | 215.2 | 240 |
+| sensitivity | 759.2 | 540 |
+| outputs (time series, diagnostics) | 218.4 | — |
+| graded (5 axes, final run) | 1,393.9 | 320 |
+
+The graded stage was also run twice before the final run (uniform noise only: 321.0 s and 315.2 s); those
+outputs are superseded. Wall-clock times overlap with an unrelated CPU job (the LLM CPU checks) on the same
+machine.
+
+## Round-2 reproduce
+
+```
+python analysis/calibrate_v2_ecology.py --stage search --space round2 --search-seeds 0-9 --horizon 2000 --n-coarse 150 --top-k 5 --n-refine-per 12 --search-rng 2 --workers 4 --output-dir analysis/calibration_v2/round2
+python analysis/calibrate_v2_ecology.py --stage heldout --space round2 --heldout-seeds 1000-1019 --horizon 2000 --output-dir analysis/calibration_v2/round2 --candidate-files refine_configs.csv --reference-configs analysis/calibration_v2/refine_configs.csv:c089_r03
+for st in sensitivity outputs graded; do python analysis/calibrate_v2_ecology.py --stage $st --space round2 --search-seeds 0-9 --heldout-seeds 1000-1019 --horizon 2000 --output-dir analysis/calibration_v2/round2 --config-out configs/v2_1r2_calibrated_ageing.yaml; done
+```
+
+Round-1 targets (founder-lineage T6) can be reproduced with `--targets-json '{"diversity_metric": "founder"}'`.
