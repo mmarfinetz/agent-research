@@ -3,6 +3,10 @@
  "missing_food_line": 0,
  "missing_forage_rule": 0,
  "food_line_disagrees_with_view": 0,
+ "reproduce_legal": {
+  "pool": 344,
+  "sampled": 25
+ },
  "pool_size": 11287,
  "strata": {
   "energy[0.0,0.4)_food_no": {

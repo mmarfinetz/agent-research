@@ -122,6 +122,14 @@ def stage_states(args) -> None:
                 "pool": len(idx), "sampled": len(take)}
             for i in take:
                 chosen.append(dict(pool[i], energy_bin=b))
+    if args.extra_reproduce:
+        used = {(s["seed"], s["step"], s["uid"]) for s in chosen}
+        r_idx = [i for i, s in enumerate(pool) if s["mask"][R_ID] > 0 and (s["seed"], s["step"], s["uid"]) not in used]
+        take = sorted(rng.choice(r_idx, size=min(args.extra_reproduce, len(r_idx)), replace=False).tolist()) if r_idx else []
+        extra = [dict(pool[i], energy_bin=energy_bin(pool[i]["energy"])) for i in take]
+        (out / "states_reproduce.json").write_text(json.dumps({"config": args.config, "reproduce_legal_pool": len(r_idx),
+                                                               "energy_bins": ENERGY_BINS, "states": extra}), encoding="utf-8")
+        check["reproduce_legal"] = {"pool": len(r_idx), "sampled": len(take)}
     check["pool_size"] = len(pool)
     check["strata"] = counts
     (out / "states.json").write_text(json.dumps({"config": args.config, "seeds": [args.seed0, args.seed0 + args.n_runs - 1],
@@ -152,11 +160,14 @@ def summarize(probs: np.ndarray, mass: np.ndarray, states) -> dict:
         "p_forage_given_food_own": m(probs[food, F_ID]), "n_food_own": int(food.sum()),
         "p_forage_given_no_food_own": m(probs[~food, F_ID]), "n_no_food_own": int((~food).sum()),
         "p_toward_food_given_no_food_own_food_visible": m([probs[i, t].sum() for i, t in tw]), "n_toward_states": len(tw),
+        "p_move_given_no_food_own_food_visible": m([probs[i, :4].sum() for i, t in tw]),
+        "p_toward_given_move": m([probs[i, t].sum() / max(probs[i, :4].sum(), 1e-12) for i, t in tw]),
         "p_reproduce_given_legal": m(probs[r_legal, R_ID]), "n_reproduce_legal": int(r_legal.sum()),
         "label_mass_mean": float(mass.mean()), "label_mass_min": float(mass.min()),
         "mean_probs": probs.mean(axis=0).round(4).tolist(),
         "chance": {"p_forage_given_food_own": m(1.0 / n_legal[food]),
                    "p_toward": m([len(t) / n_legal[i] for i, t in tw]),
+                   "p_toward_given_uniform_over_legal_moves": m([len(t) / masks[i, :4].sum() for i, t in tw]),
                    "p_reproduce_given_legal": m(1.0 / n_legal[r_legal])},
         "by_energy_bin": {},
     }
@@ -180,7 +191,7 @@ def stage_score(args) -> None:
     from agents.llm_policy import TransformersScorer, build_chat_prompt, scores_from_label_logprobs, select_label_tokens
 
     out = Path(args.out_dir)
-    data = json.loads((out / "states.json").read_text())
+    data = json.loads((out / args.states_file).read_text())
     states = data["states"]
     if args.limit:
         rng = np.random.RandomState(args.sample_seed + 1)
@@ -252,9 +263,31 @@ def stage_score(args) -> None:
     print(json.dumps(summary, indent=1))
 
 
+def stage_summarize(args) -> None:
+    """Recompute ``<tag>_summary.json`` metrics from a saved ``<tag>_probs.npz`` (no model)."""
+    out = Path(args.out_dir)
+    states = json.loads((out / args.states_file).read_text())["states"]
+    z = np.load(out / f"{args.tag}_probs.npz")
+    path = out / f"{args.tag}_summary.json"
+    summary = json.loads(path.read_text()) if path.exists() else {"tag": args.tag}
+    names = [k[len("probs__"):] for k in z.files if k.startswith("probs__")]
+    summary["models"] = {n: summarize(z[f"probs__{n}"], z[f"mass__{n}"], states) for n in names}
+    fp = [z[f"probs__{n}"] for n in names if n.startswith("founder_")]
+    if fp:
+        ch = [z[f"probs__{n}"] for n in names if n.startswith("child_")]
+        summary["tv"] = {
+            "founder_vs_base_mean": float(np.mean([tv(p, z["probs__base"]).mean() for p in fp])),
+            "between_founders_mean": (float(np.mean([tv(fp[i], fp[j]).mean() for i in range(len(fp))
+                                                     for j in range(i + 1, len(fp))])) if len(fp) > 1 else None),
+            "child_vs_parent_mean": float(np.mean([tv(c, fp[0]).mean() for c in ch])) if ch else None,
+        }
+    path.write_text(json.dumps(summary, indent=1), encoding="utf-8")
+    print(json.dumps(summary, indent=1))
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser()
-    ap.add_argument("--stage", choices=["states", "score"], required=True)
+    ap.add_argument("--stage", choices=["states", "score", "summarize"], required=True)
     ap.add_argument("--out-dir", default="analysis/llm_probe")
     ap.add_argument("--config", default="configs/v2_2_llm_lora_smoke.yaml")
     ap.add_argument("--seed0", type=int, default=5000)
@@ -275,8 +308,12 @@ def main(argv=None):
     ap.add_argument("--limit", type=int, default=0, help="score a stratified subset of this many states")
     ap.add_argument("--threads", type=int, default=0)
     ap.add_argument("--resume", action="store_true")
+    ap.add_argument("--states-file", default="states.json")
+    ap.add_argument("--extra-reproduce", type=int, default=0,
+                    help="states stage: also write states_reproduce.json with this many reproduce-legal states "
+                         "drawn after the stratified sample (same pool, same RNG stream)")
     args = ap.parse_args(argv)
-    (stage_states if args.stage == "states" else stage_score)(args)
+    {"states": stage_states, "score": stage_score, "summarize": stage_summarize}[args.stage](args)
 
 
 if __name__ == "__main__":
