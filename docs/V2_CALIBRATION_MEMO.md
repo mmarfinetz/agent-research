@@ -381,6 +381,110 @@ unit density). The linear-R² decomposition reported earlier is superseded.
 **Bug found and fixed during this work (calibration script, not V2):** the graded summary's monotonic flags
 were inverted (they reported increases as declines). Fixed with a regression test before the results above.
 
+## Commons tests: over-eating and invasion (c044_r08, held-out seeds 1000-1019, 2,000 steps)
+
+All values below are measured (`--stage commons`; files `commons_*.csv`, `invasion_*.csv`,
+`commons_ceiling_sweep.png`, `invasion_frequency.png` in `analysis/calibration_v2/round2/`). No ecology
+parameter was changed.
+
+**Definitions.** *Wasted food* is the part of each successful forage's `food_gain` lost to the `max_energy`
+clip (`gain − (energy_after − energy_before)` when the clip bites), summed per run. The harness replays the
+forage step and checks its forage count against the env's `successful_forages` every step (it raises on any
+mismatch). *Forage ceiling*: CalibrationPolicy waits when `energy > ceiling`, otherwise forages on food or
+moves toward it. At `ceiling = max_energy = 1.5` the wait branch can never fire, because energy is clipped at
+1.5. That is the default CalibrationPolicy used throughout calibration.
+
+### Over-eating: forage-ceiling sweep (monomorphic populations, 20 seeds each)
+
+| Ceiling | Mean live | Frac. steps at cap | Mean completed lifespan | Starvation share of deaths | Food wasted / run | Wasted / food gained | Offspring / completed life | Median max gen. |
+|---|---|---|---|---|---|---|---|---|
+| 0.8 | 19.65 | 0.888 | 260.7 | 0.002 | 0.0 | 0.000 | 1.037 | 15 |
+| 0.9 | 19.56 | 0.890 | 260.2 | 0.006 | 0.0 | 0.000 | 1.032 | 16 |
+| 1.0 | 19.70 | 0.908 | 254.1 | 0.037 | 0.07 | 0.000 | 1.024 | 17 |
+| 1.1 | 19.68 | 0.909 | 256.7 | 0.023 | 21.7 | 0.028 | 1.026 | 17 |
+| 1.2 | 19.71 | 0.913 | 250.1 | 0.057 | 55.7 | 0.069 | 1.023 | 17 |
+| 1.3 | 19.73 | 0.912 | 239.6 | 0.112 | 106.3 | 0.125 | 1.015 | 17 |
+| 1.4 | 19.72 | 0.905 | 230.3 | 0.175 | 232.8 | 0.240 | 1.010 | 17 |
+| 1.5 (default) | 11.73 | 0.024 | 98.4 | 0.925 | 630.7 | 0.648 | 0.968 | 24 |
+
+No run went extinct. From 0.8 to 1.4, waste and starvation rise steadily, but the population stays at the cap.
+The collapse comes only at 1.5, where agents never wait: lifespan drops from 230 to 98, mean population from
+19.7 to 11.7, and the starvation share from 0.18 to 0.93. The 1.5 row reproduces the graded stage's level-0
+values (lifespan 98.4, mean live 11.73).
+
+### Wasted food by impairment level (same seeds; level 0 = default CalibrationPolicy)
+
+| Axis | p=0 | p=0.1 | p=0.2 | p=0.4 |
+|---|---|---|---|---|
+| uniform noise: waste / run (frac. of gain) | 630.7 (0.648) | 394.4 (0.348) | 319.4 (0.295) | 269.5 (0.255) |
+| move-only noise | 630.7 (0.648) | 366.4 (0.334) | 312.8 (0.301) | 241.1 (0.254) |
+| no-share noise | 630.7 (0.648) | 417.6 (0.361) | 342.9 (0.312) | 294.6 (0.275) |
+| forage failure | 630.7 (0.648) | 596.1 (0.602) | 562.6 (0.538) | 448.5 (0.437) |
+| perception dropout | 630.7 (0.648) | 369.6 (0.333) | 312.9 (0.295) | 240.6 (0.243) |
+
+Every impairment lowers waste. The noise and dropout axes cut the wasted fraction roughly in half at p=0.1;
+forage failure cuts it much less. This fits the over-eating account, in which impairment helps by breaking up
+the never-wait foraging. It does not prove it.
+
+### Invasion test: heritable `forage_ceiling` (20 seeds per condition)
+
+Trait: a per-agent ceiling, restrained = 0.8 (setpoint), greedy = 1.5 (`max_energy`). A child inherits its
+parent's ceiling and, with probability 0.05, mutates by ±0.05, clipped to [0.8, 1.5]. Type is greedy if the
+ceiling is above 1.15. Invasion converts round(10% of live agents) (at least 1) to the invader type at
+step 200. Per-type lifetime statistics use agents born at or after the invasion step and exclude converted
+agents (all agents for half/half). Outcome is read from the live population at step 2,000.
+
+| | half/half | greedy invades restrained | restrained invades greedy | all restrained | all greedy |
+|---|---|---|---|---|---|
+| **Per type** | | | | | |
+| greedy fraction at start → end (mean) | 0.50 → 0.577 | 0.10 → 0.154 | 0.905 → 0.830 | 0 → 0 | 1 → 1 |
+| runs: greedy fixed / restrained fixed / coexist | 4 / 2 / 14 | 0 / 13 / 7 | 13 / 1 / 6 | 0 / 20 / 0 | 20 / 0 / 0 |
+| invader still present at step 2,000 | — | 7 / 20 | 7 / 20 | — | — |
+| offspring / completed life, greedy | 0.999 | 0.994 | 0.969 | — | 0.985 |
+| offspring / completed life, restrained | 1.013 | 0.998 | 1.021 | 1.039 | — |
+| pooled ratio greedy / restrained | 0.986 | 0.996 | 0.949 | — | — |
+| runs where greedy has more offspring / completed life | 10 / 20 | 5 / 13 | 3 / 10 | — | — |
+| completed lifespan, greedy / restrained | 161.5 / 219.6 | 157.4 / 244.1 | 120.7 / 217.8 | — / 260.9 | 111.2 / — |
+| starvation share of deaths, greedy / restrained | 0.55 / 0.25 | 0.59 / 0.10 | 0.80 / 0.26 | — / 0.001 | 0.85 / — |
+| **Population** | | | | | |
+| mean live | 19.07 | 19.53 | 15.37 | 19.65 | 13.51 |
+| mean completed lifespan | 191.8 | 238.6 | 133.2 | 260.9 | 112.4 |
+| starvation share of deaths | 0.40 | 0.16 | 0.75 | 0.001 | 0.85 |
+| food wasted / run | 332.2 | 95.6 | 514.0 | 0.0 | 596.1 |
+| extinct runs | 0 | 0 | 0 | 0 | 0 |
+
+Mean greedy fraction over time in half/half: 0.50 (step 0), 0.41 (200), 0.39 (500), 0.42 (1,000), 0.55 (1,500),
+0.57 (1,950). At step 2,000 greedy was above one half in 10 runs and below in 10.
+
+**What this shows (measured).**
+- The group-level cost of greed is large and clear. All-greedy populations live 112 steps on average against
+  261 for all-restrained, starvation causes 85% of deaths against 0.1%, and the mean population is 13.5
+  against 19.7.
+- The individual-level difference is small and has no consistent sign.
+  - Offspring per completed life is within 5% between the types in every condition (pooled ratios
+    0.95–1.00).
+  - Greedy lives are shorter, so births per step of lifetime are higher for greedy agents. Dividing each
+    run's offspring per completed life by its completed lifespan gives a higher value for greedy in 20/20
+    half/half runs (median ratio 1.28), 10/13 greedy-invades runs and 11/11 restrained-invades runs.
+    This is a derived ratio, not a measured fitness; shorter completed lives are partly the result of
+    starvation.
+- Outcomes are dominated by starting frequency.
+  - The resident type fixed in 13/20 runs in each invasion direction.
+  - Neither invader fixed more than once in 20 runs (greedy 0, restrained 1).
+  - Either invader persisted to step 2,000 in 7/20 runs.
+  - Half/half ended 4 greedy fixed, 2 restrained fixed and 14 coexisting.
+- So greed is costly to the group and roughly neutral to the individual, with at most a weak per-step edge.
+  At these settings selection on `forage_ceiling` is too weak, against drift in a population of about 20, to
+  serve as a positive control. The test does not show a greedy type sweeping a restrained population, and it
+  does not show restraint invading.
+
+**Limits.**
+- Two types and one mutation setting (p = 0.05, step 0.05). One invasion step and fraction.
+- With mutation, a lineage can drift across the 1.15 threshold. That takes seven (downward) or eight (upward) same-direction mutations, which
+  is rare in 2,000 steps.
+- Outcome is read at a fixed horizon. Coexisting runs are unresolved, not stable.
+- The ecology was calibrated with the greedy default policy (ceiling 1.5).
+
 ## Round-2 limitations
 
 - One horizon (2,000 steps) and one scripted competent policy. The targets were met by CalibrationPolicy, and
@@ -399,6 +503,7 @@ were inverted (they reported increases as declines). Fixed with a regression tes
 | sensitivity | 759.2 | 540 |
 | outputs (time series, diagnostics) | 218.4 | — |
 | graded (5 axes, final run) | 1,393.9 | 320 |
+| commons (8-ceiling sweep, 5 impairment axes, 5 invasion conditions) | 2,433.2 | 520 |
 
 The graded stage was also run twice before the final run (uniform noise only: 321.0 s and 315.2 s); those
 outputs are superseded. Wall-clock times overlap with an unrelated CPU job (the LLM CPU checks) on the same
@@ -409,6 +514,7 @@ machine.
 ```
 python analysis/calibrate_v2_ecology.py --stage search --space round2 --search-seeds 0-9 --horizon 2000 --n-coarse 150 --top-k 5 --n-refine-per 12 --search-rng 2 --workers 4 --output-dir analysis/calibration_v2/round2
 python analysis/calibrate_v2_ecology.py --stage heldout --space round2 --heldout-seeds 1000-1019 --horizon 2000 --output-dir analysis/calibration_v2/round2 --candidate-files refine_configs.csv --reference-configs analysis/calibration_v2/refine_configs.csv:c089_r03
+python analysis/calibrate_v2_ecology.py --stage commons --heldout-seeds 1000-1019 --horizon 2000 --workers 4 --output-dir analysis/calibration_v2/round2
 for st in sensitivity outputs graded; do python analysis/calibrate_v2_ecology.py --stage $st --space round2 --search-seeds 0-9 --heldout-seeds 1000-1019 --horizon 2000 --output-dir analysis/calibration_v2/round2 --config-out configs/v2_1r2_calibrated_ageing.yaml; done
 ```
 

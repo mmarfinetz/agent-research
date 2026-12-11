@@ -18,5 +18,9 @@
  "graded": {
   "wall_clock_seconds": 1393.9,
   "workers": 4
+ },
+ "commons": {
+  "wall_clock_seconds": 2433.2,
+  "workers": 4
  }
 }
