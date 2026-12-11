@@ -92,7 +92,7 @@ def main(argv=None):
         t_v = time.perf_counter() - t0
         vl.sync_adapters({})
         ref = TransformersScorer(args.model, labels.token_ids, extra, device="cpu", dtype="float32", tokenizer=tok,
-                                 max_batch=4)
+                                 max_batch=1)  # batch 1: measured faster than 4 on CPU (llm_cpu_checks results.json)
         ref.sync_adapters(live)
         t0 = time.perf_counter()
         r = ref.score(ids, names)
