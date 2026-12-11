@@ -165,6 +165,26 @@ class CalibrationPolicy(HomeostaticPolicy):
         return super().choose(view)
 
 
+class EpsilonNoisyPolicy(Policy):
+    """Mix a base policy with uniform-over-legal noise: ``(1 - epsilon) * base + epsilon * uniform``.
+
+    Used for graded-selection checks. ``epsilon = 0`` returns the base probabilities unchanged.
+    """
+
+    def __init__(self, base: Policy, epsilon: float) -> None:
+        if not 0.0 <= float(epsilon) <= 1.0:
+            raise ValueError("epsilon must be in [0, 1]")
+        self.base = base
+        self.epsilon = float(epsilon)
+
+    def action_probs(self, prompts, masks, views=None) -> np.ndarray:
+        probs = self.base.action_probs(prompts, masks, views=views)
+        if self.epsilon == 0.0:
+            return probs
+        uniform = RandomPolicy().action_probs(prompts, masks)
+        return _normalize_rows((1.0 - self.epsilon) * probs + self.epsilon * uniform, masks)
+
+
 LogitsFn = Callable[[List[str]], np.ndarray]
 
 

@@ -51,6 +51,7 @@ V2_DEFAULTS: Dict[str, object] = {
     "child_initial_cooldown": None,  # None -> birth_cooldown
     "observe_kinship": False,
     "consumption_normalizer": "founders",  # "founders" | "live" (ablation)
+    "max_age": None,  # None -> no ageing; else agents die when global_step - birth_step reaches max_age
 }
 
 
@@ -111,6 +112,10 @@ class ViabilityWorldV2(ViabilityWorldMinimal):
         self.birth_cooldown = int(self.config["birth_cooldown"])
         child_cd = self.config["child_initial_cooldown"]
         self.child_initial_cooldown = self.birth_cooldown if child_cd is None else int(child_cd)
+        max_age = self.config["max_age"]
+        self.max_age: Optional[int] = None if max_age is None else int(max_age)
+        if self.max_age is not None and self.max_age < 1:
+            raise ValueError("max_age must be >= 1 or None")
         self.consumption_normalizer = str(self.config["consumption_normalizer"])
         if self.consumption_normalizer not in {"founders", "live"}:
             raise ValueError(f"Unsupported consumption_normalizer: {self.consumption_normalizer}")
@@ -239,6 +244,7 @@ class ViabilityWorldV2(ViabilityWorldMinimal):
             "birth_episode": int(self._episode_id),
             "death_step": None,
             "death_episode": None,
+            "death_cause": None,
             "slot": int(agent.agent_id),
             "genome_id": None,
         }
@@ -305,6 +311,14 @@ class ViabilityWorldV2(ViabilityWorldMinimal):
             if record is not None:
                 record["death_step"] = int(self.global_step)
                 record["death_episode"] = int(self._episode_id)
+                record["death_cause"] = "starvation"
+
+    def age_of_slot(self, slot: int) -> Optional[int]:
+        """Global steps elapsed since this agent's birth_step (None for empty slots)."""
+        agent = self.agents[slot]
+        if not agent.occupied:
+            return None
+        return int(self.global_step - int(self.lineage[agent.uid]["birth_step"]))
 
     def uid_of_slot(self, slot: int) -> Optional[int]:
         agent = self.agents[slot]
@@ -498,6 +512,7 @@ class ViabilityWorldV2(ViabilityWorldMinimal):
             "max_steps": int(self.max_steps),
             "episode": int(self._episode_id),
             "cooldown_remaining": self.cooldown_remaining(slot) if self.births_enabled else 0,
+            "age": self.age_of_slot(slot),
             "action_table": deepcopy(self.action_table),
             "action_mask": [int(v) for v in mask],
             "rules": self.rules(),
@@ -518,6 +533,7 @@ class ViabilityWorldV2(ViabilityWorldMinimal):
             "child_endowment": self.child_endowment,
             "birth_cooldown": self.birth_cooldown,
             "child_initial_cooldown": self.child_initial_cooldown,
+            "max_age": self.max_age,
             "message_mode": self.message_mode,
             "num_symbols": self.num_symbols,
             "message_cost": self.message_cost,
@@ -607,7 +623,15 @@ class ViabilityWorldV2(ViabilityWorldMinimal):
         # 8. death check
         died_this_step = np.zeros(self.num_agents, dtype=bool)
         for idx, agent in enumerate(self.agents):
-            if agent.alive and agent.energy <= self.death_threshold:
+            if not agent.alive:
+                continue
+            starved = agent.energy <= self.death_threshold
+            aged = (
+                self.max_age is not None
+                and agent.occupied
+                and self.global_step - int(self.lineage[agent.uid]["birth_step"]) >= self.max_age
+            )
+            if starved or aged:
                 agent.alive = False
                 agent.energy = self.death_threshold
                 died_this_step[idx] = True
@@ -618,6 +642,7 @@ class ViabilityWorldV2(ViabilityWorldMinimal):
                 if record is not None:
                     record["death_step"] = int(self.global_step)
                     record["death_episode"] = int(self._episode_id)
+                    record["death_cause"] = "starvation" if starved else "age"
 
         # 9. message delivery (visible in the observation returned by this step)
         self.heard_messages = self._deliver_messages(outgoing)

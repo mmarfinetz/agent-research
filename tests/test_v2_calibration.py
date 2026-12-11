@@ -8,9 +8,10 @@ import pandas as pd
 
 from v2_helpers import make_env, place
 from analysis.calibrate_v2_ecology import (
-    build_env_config, compute_metrics, lineages_alive_at, main, run_job, simulate,
+    ancestor_at_depth, build_env_config, child_records, compute_metrics, depth_lineages_at,
+    effective_population_size, lineages_alive_at, main, repair, run_job, simulate, variance_decomposition,
 )
-from agents.policy import CalibrationPolicy, HomeostaticPolicy
+from agents.policy import CalibrationPolicy, EpsilonNoisyPolicy, HomeostaticPolicy, RandomPolicy
 from agents.runner import LineageRunner
 
 
@@ -70,6 +71,51 @@ class TestCalibrationPolicy(unittest.TestCase):
         self.assertEqual(probs[0, env.reproduce_action], 0.0)  # masked: low energy
 
 
+class TestEpsilonNoise(unittest.TestCase):
+    def test_mixture_and_zero_epsilon(self):
+        env = make_env(births_enabled=True, max_population=5, message_mode="symbol", num_symbols=4)
+        views, masks = [env.get_agent_view(0)], env.get_action_masks()[[0]]
+        base = CalibrationPolicy().action_probs([""], masks, views)
+        np.testing.assert_array_equal(EpsilonNoisyPolicy(CalibrationPolicy(), 0.0).action_probs([""], masks, views), base)
+        noisy = EpsilonNoisyPolicy(CalibrationPolicy(), 0.4).action_probs([""], masks, views)
+        uniform = RandomPolicy().action_probs([""], masks)
+        np.testing.assert_allclose(noisy, 0.6 * base + 0.4 * uniform)
+        self.assertEqual(noisy[0, env.reproduce_action], 0.0)  # still masked
+        with self.assertRaises(ValueError):
+            EpsilonNoisyPolicy(CalibrationPolicy(), 1.5)
+
+
+class TestGradedHelpers(unittest.TestCase):
+    def test_child_records_survival_and_censoring(self):
+        log = {"lineage": {0: rec(0, None, 0, 0, None), 1: rec(1, 0, 1, 2, 5), 2: rec(2, 0, 1, 3, None),
+                           3: rec(3, 2, 2, 8, None)},
+               "live_after": [1] * 10, "spawn_density": {1: 0.2, 2: 0.5, 3: 0.4}}
+        rows = {r["child_uid"]: r for r in child_records(log, window=4)}
+        self.assertEqual((rows[1]["survived"], rows[1]["censored"]), (0, 0))  # died at 5 <= 2 + 4
+        self.assertEqual((rows[2]["survived"], rows[2]["censored"], rows[2]["offspring"]), (1, 0, 1))
+        self.assertEqual(rows[3]["censored"], 1)  # 8 + 4 >= 10 executed steps
+
+    def test_variance_decomposition(self):
+        rng = np.random.RandomState(0)
+        density = rng.uniform(size=400)
+        frame = pd.DataFrame({"epsilon": np.repeat([0.0, 0.4], 200), "spawn_food_density": density,
+                              "survived": (density > 0.5).astype(int), "censored": 0})
+        out = variance_decomposition(frame)
+        self.assertGreater(out["r2_density_only"], 0.7)
+        self.assertLess(out["r2_policy_only"], 0.02)
+        frame["survived"] = (frame.epsilon == 0.0).astype(int)
+        out = variance_decomposition(frame)
+        self.assertAlmostEqual(out["r2_policy_only"], 1.0)
+        self.assertLess(out["r2_density_only"], 0.02)
+
+    def test_round2_repair(self):
+        params = {"birth_cost": 0.05, "child_endowment": 0.3, "birth_threshold": 1.0, "birth_cooldown": 40,
+                  "max_age": 60, "num_agents": 8, "max_population": 6}
+        fixed = repair(params)
+        self.assertEqual(fixed["max_age"], 120)
+        self.assertEqual(fixed["max_population"], 8)
+
+
 class TestCalibrationMetrics(unittest.TestCase):
     def test_lineages_alive_at(self):
         self.assertEqual(lineages_alive_at(HAND_LINEAGE, 2), 2)   # after steps 0-1: uids 0, 1
@@ -91,6 +137,31 @@ class TestCalibrationMetrics(unittest.TestCase):
         # 25% -> 2 steps (round(2.5) == 2), 50% -> 5, 75% -> 8 (round(7.5) == 8), 100% -> 10
         self.assertEqual((m["lineages_at_25"], m["lineages_at_50"], m["lineages_at_75"], m["lineages_at_100"]),
                          (2, 1, 1, 1))
+        # lines shorter than 3 generations resolve to their founder, so depth-3 counts equal founder counts here
+        self.assertEqual((m["depth3_at_25"], m["depth3_at_50"], m["depth3_at_75"], m["depth3_at_100"]), (2, 1, 1, 1))
+        self.assertEqual(m["founders_alive_end"], 0)
+        self.assertEqual(m["aged_death_fraction"], 0.0)
+        self.assertAlmostEqual(m["offspring_per_agent"], 0.5)
+        # completed lives: uids 0, 1, 3 with offspring 1, 0, 0 -> var (ddof=1) = 1/3; N = mean live = 2.0
+        self.assertAlmostEqual(m["offspring_var_completed"], 1.0 / 3.0)
+        self.assertAlmostEqual(m["ne"], (4 * 2.0 - 2) / (1.0 / 3.0 + 2.0))
+
+    def test_depth3_lineages_on_deep_lineage(self):
+        # founder 0 -> 2 -> 3 -> 4 -> 5 (gens 1..4); founder 1 dies early. 4 and 5 alive at the end.
+        lineage = {
+            0: rec(0, None, 0, 0, 3), 1: rec(1, None, 0, 0, 1), 2: rec(2, 0, 1, 1, 5),
+            3: rec(3, 2, 2, 2, 7), 4: rec(4, 3, 3, 3, None), 5: rec(5, 4, 4, 4, None),
+        }
+        self.assertEqual(ancestor_at_depth(lineage, 5, 3), 2)
+        self.assertEqual(ancestor_at_depth(lineage, 4, 3), 0)
+        self.assertEqual(ancestor_at_depth(lineage, 2, 3), 0)
+        self.assertEqual(lineages_alive_at(lineage, 10), 1)
+        self.assertEqual(depth_lineages_at(lineage, 10, 3), 2)  # ancestors {0, 2}
+        self.assertEqual(depth_lineages_at(lineage, 10, 1), 2)  # parents {3, 4}
+
+    def test_effective_population_size_needs_two_completed_lives(self):
+        lineage = {0: rec(0, None, 0, 0, None), 1: rec(1, 0, 1, 1, 4)}
+        self.assertTrue(np.isnan(effective_population_size(lineage, 2.0)["ne"]))
 
     def test_extinct_run_and_cap(self):
         log = {"lineage": {0: rec(0, None, 0, 0, 1)}, "decisions": [1, 1], "live_after": [1, 0],

@@ -43,7 +43,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from agents.policy import CalibrationPolicy, HomeostaticPolicy, RandomPolicy  # noqa: E402
+from agents.policy import CalibrationPolicy, EpsilonNoisyPolicy, HomeostaticPolicy, RandomPolicy  # noqa: E402
 from envs.viability_world_v2 import ViabilityWorldV2  # noqa: E402
 
 SMOKE_CONFIG = PROJECT_ROOT / "configs" / "v2_0_symbol_births_memory_smoke.yaml"
@@ -55,8 +55,11 @@ DEFAULT_TARGETS: Dict[str, float] = {
     "min_mean_pop_fraction": 0.30,
     "max_mean_pop_fraction": 0.80,
     "max_frac_steps_at_cap": 0.25,  # strictly less than
-    "min_median_lineages_at_50": 2,
+    "min_median_lineages_at_50": 2,  # threshold for the diversity target (T6)
     "min_random_extinction_rate": 0.80,
+    # T6 metric: "depth3" (round 2: distinct living lineages at ancestor depth 3) or
+    # "founder" (round 1: founder lineages with a living member). Threshold above applies to both.
+    "diversity_metric": "depth3",
 }
 TARGET_NAMES = ["extinction", "generation", "pop_low", "pop_high", "cap", "diversity", "random_extinction"]
 
@@ -80,12 +83,20 @@ SEARCH_SPACE: Dict[str, Tuple] = {
     "episode_length": ((100, 200, 400), None, "choice"),
     "message_cost": (0.002, 0.01, "float"),
 }
+# Round 2 adds ageing and founder count and widens the population cap.
+ROUND2_SPACE: Dict[str, Tuple] = {
+    "num_agents": (4, 8, "int"),
+    "max_age": (60, 600, "int"),  # repaired to >= 3 * birth_cooldown
+    "max_population": ((8, 10, 12, 14, 16, 20, 24), None, "choice"),
+}
 SENSITIVITY_KEYS = [
     "metabolic_cost", "food_gain", "regen_base", "food_density", "birth_threshold", "birth_cost",
     "child_endowment", "birth_cooldown", "child_initial_cooldown", "max_population", "message_cost",
+    "max_age", "num_agents",
 ]
 INT_KEYS = {k for k, v in SEARCH_SPACE.items() if v[2] == "int"} | {"max_population", "episode_length",
-                                                                    "food_patch_count"}
+                                                                    "food_patch_count", "num_agents", "max_age"}
+EPSILON_LEVELS = (0.0, 0.1, 0.2, 0.4)
 
 
 # ----------------------------------------------------------------------------- utilities
@@ -121,6 +132,9 @@ def build_env_config(params: Mapping[str, object], horizon: int) -> Tuple[Dict[s
 
 
 def make_policy(name: str):
+    """``calibration``, ``homeostatic``, ``random``, or ``calibration_eps<value>`` (epsilon noise)."""
+    if name.startswith("calibration_eps"):
+        return EpsilonNoisyPolicy(CalibrationPolicy(), float(name[len("calibration_eps"):]))
     if name == "calibration":
         return CalibrationPolicy()
     if name == "homeostatic":
@@ -131,6 +145,14 @@ def make_policy(name: str):
 
 
 # ----------------------------------------------------------------------------- simulation
+def spawn_food_density(env: ViabilityWorldV2, position: Tuple[int, int]) -> float:
+    """Fraction of in-bounds cells with active food within the observation window around ``position``."""
+    x, y = position
+    r = env.obs_radius
+    window = env.food_active[max(0, x - r): x + r + 1, max(0, y - r): y + r + 1]
+    return float(window.mean())
+
+
 def simulate(env_config: Mapping[str, object], episodes: int, policy_name: str, seed: int,
              horizon: Optional[int] = None) -> Dict[str, object]:
     """Run one lineage run. Returns raw logs needed by :func:`compute_metrics`."""
@@ -142,6 +164,7 @@ def simulate(env_config: Mapping[str, object], episodes: int, policy_name: str, 
     decisions: List[int] = []  # live agents at the start of each executed step
     live_after: List[int] = []
     births = 0
+    spawn_density: Dict[int, float] = {}  # child uid -> food density around its spawn cell after its birth step
     for episode in range(episodes):
         if episode > 0:
             env.start_next_episode()
@@ -158,6 +181,8 @@ def simulate(env_config: Mapping[str, object], episodes: int, policy_name: str, 
                 actions[slot] = int(action_rng.choice(env.action_space_n, p=probs[i]))
             _, _, done, info = env.step(actions)
             births += len(info["births"])
+            for event in info["births"]:
+                spawn_density[int(event["child_uid"])] = spawn_food_density(env, tuple(event["position"]))
             decisions.append(len(live))
             live_after.append(len(env.live_slots()))
         if not env.live_slots() or len(decisions) >= horizon:
@@ -167,6 +192,7 @@ def simulate(env_config: Mapping[str, object], episodes: int, policy_name: str, 
         "decisions": decisions,
         "live_after": live_after,
         "births": births,
+        "spawn_density": spawn_density,
         "horizon": horizon,
         "max_population": env.max_population,
         "num_founders": env.num_founders,
@@ -185,14 +211,55 @@ def lineages_alive_at(lineage: Mapping[int, Mapping[str, object]], steps_complet
     An agent is alive after step ``t - 1`` iff ``birth_step <= t - 1`` and it had not died by then
     (``death_step`` is None or ``> t - 1``). Founders have ``birth_step = 0``.
     """
+    return len({founder_root(lineage, uid) for uid in alive_uids_at(lineage, steps_completed)})
+
+
+def alive_uids_at(lineage: Mapping[int, Mapping[str, object]], steps_completed: int) -> List[int]:
     last = steps_completed - 1
-    roots = set()
+    alive = []
     for uid, record in lineage.items():
         born = int(record["birth_step"]) <= last if steps_completed > 0 else int(record["generation"]) == 0
         died = record["death_step"] is not None and int(record["death_step"]) <= last
         if born and not died:
-            roots.add(founder_root(lineage, int(uid)))
-    return len(roots)
+            alive.append(int(uid))
+    return alive
+
+
+def ancestor_at_depth(lineage: Mapping[int, Mapping[str, object]], uid: int, depth: int) -> int:
+    """The ancestor ``depth`` generations up (great-grandparent for 3); the founder if the line is shorter."""
+    for _ in range(depth):
+        parent = lineage[uid]["parent_uid"]
+        if parent is None:
+            break
+        uid = int(parent)
+    return uid
+
+
+def depth_lineages_at(lineage: Mapping[int, Mapping[str, object]], steps_completed: int, depth: int = 3) -> int:
+    """Distinct living lineages at ancestor depth ``depth``: the number of distinct depth-``depth``
+    ancestors among agents alive after ``steps_completed`` steps."""
+    return len({ancestor_at_depth(lineage, uid, depth) for uid in alive_uids_at(lineage, steps_completed)})
+
+
+def effective_population_size(lineage: Mapping[int, Mapping[str, object]], mean_live: float) -> Dict[str, float]:
+    """Variance-in-offspring estimate ``Ne = (4 N - 2) / (Vk + 2)`` (Hill 1972 form for a stationary
+    population), with ``N`` the mean live population over executed steps and ``Vk`` the sample variance of
+    lifetime offspring counts among agents whose lives ended before the horizon (complete lifetimes)."""
+    children: Dict[int, int] = {int(u): 0 for u in lineage}
+    for record in lineage.values():
+        if record["parent_uid"] is not None:
+            children[int(record["parent_uid"])] += 1
+    completed = [children[int(u)] for u, r in lineage.items() if r["death_step"] is not None]
+    if len(completed) < 2:
+        return {"ne": float("nan"), "offspring_mean_completed": float("nan"),
+                "offspring_var_completed": float("nan"), "n_completed": float(len(completed))}
+    var_k = float(np.var(completed, ddof=1))
+    return {
+        "ne": float((4.0 * mean_live - 2.0) / (var_k + 2.0)),
+        "offspring_mean_completed": float(np.mean(completed)),
+        "offspring_var_completed": var_k,
+        "n_completed": float(len(completed)),
+    }
 
 
 def compute_metrics(log: Mapping[str, object]) -> Dict[str, float]:
@@ -221,7 +288,17 @@ def compute_metrics(log: Mapping[str, object]) -> Dict[str, float]:
         "live_agent_steps": float(np.sum(log["decisions"])),
     }
     for frac in DIVERSITY_FRACTIONS:
-        out[f"lineages_at_{int(frac * 100)}"] = float(lineages_alive_at(lineage, int(round(frac * horizon))))
+        steps = int(round(frac * horizon))
+        out[f"lineages_at_{int(frac * 100)}"] = float(lineages_alive_at(lineage, steps))
+        out[f"depth3_at_{int(frac * 100)}"] = float(depth_lineages_at(lineage, steps, 3))
+    deaths = [r for r in lineage.values() if r["death_step"] is not None]
+    out["founders_alive_end"] = float(sum(1 for r in lineage.values()
+                                          if r["generation"] == 0 and r["death_step"] is None))
+    out["aged_death_fraction"] = (float(sum(r.get("death_cause") == "age" for r in deaths) / len(deaths))
+                                  if deaths else float("nan"))
+    out["offspring_per_agent"] = float((len(lineage) - log["num_founders"]) / len(lineage))
+    mean_live_executed = float(np.mean(log["live_after"])) if executed else 0.0
+    out.update(effective_population_size(lineage, mean_live_executed))
     return out
 
 
@@ -262,6 +339,12 @@ def aggregate(runs: pd.DataFrame, targets: Mapping[str, float]) -> pd.DataFrame:
             "cal_median_lineages_at_50": float(cal.lineages_at_50.median()),
             "cal_median_lineages_at_75": float(cal.lineages_at_75.median()),
             "cal_median_lineages_at_100": float(cal.lineages_at_100.median()),
+            **{f"cal_median_depth3_at_{q}": float(cal[f"depth3_at_{q}"].median())
+               for q in (25, 50, 75, 100) if f"depth3_at_{q}" in cal},
+            **({"cal_median_ne": float(cal["ne"].median()),
+                "cal_median_offspring_var": float(cal.offspring_var_completed.median()),
+                "cal_median_founders_alive_end": float(cal.founders_alive_end.median()),
+                "cal_mean_aged_death_fraction": float(cal.aged_death_fraction.mean())} if "ne" in cal else {}),
             "cal_births_per_1000_steps": float(cal.births_per_1000_steps.mean()),
             "cal_median_survival": float(cal.survival_steps.median()),
             "cal_mean_live_agent_steps": float(cal.live_agent_steps.mean()),
@@ -295,7 +378,9 @@ def target_misses(row: Mapping[str, float], t: Mapping[str, float]) -> Dict[str,
         "pop_low": max(0.0, (t["min_mean_pop_fraction"] - pop) / t["min_mean_pop_fraction"]),
         "pop_high": max(0.0, (pop - t["max_mean_pop_fraction"]) / (1 - t["max_mean_pop_fraction"])),
         "cap": 0.0 if cap < t["max_frac_steps_at_cap"] else (cap - t["max_frac_steps_at_cap"] + 1e-9) / (1 - t["max_frac_steps_at_cap"]),
-        "diversity": max(0.0, (t["min_median_lineages_at_50"] - row["cal_median_lineages_at_50"]) / t["min_median_lineages_at_50"]),
+        "diversity": max(0.0, (t["min_median_lineages_at_50"] - row[
+            "cal_median_depth3_at_50" if t.get("diversity_metric", "depth3") == "depth3" else "cal_median_lineages_at_50"
+        ]) / t["min_median_lineages_at_50"]),
         "random_extinction": 0.0 if (not np.isnan(rnd) and rnd >= t["min_random_extinction_rate"]) else (t["min_random_extinction_rate"] - (0 if np.isnan(rnd) else rnd)) / t["min_random_extinction_rate"],
     }
 
@@ -330,6 +415,11 @@ def repair(params: Dict[str, object]) -> Dict[str, object]:
         params["birth_threshold"] = float(round(min(1.45, floor), 4))
     if float(params["birth_threshold"]) < float(params["birth_cost"]) + float(params["child_endowment"]) + 0.05:
         params["child_endowment"] = float(round(float(params["birth_threshold"]) - float(params["birth_cost"]) - 0.05, 4))
+    # Round 2: ageing must leave room for reproduction; the cap must hold the founders.
+    if "max_age" in params:
+        params["max_age"] = int(max(int(params["max_age"]), 3 * int(params["birth_cooldown"])))
+    if "num_agents" in params and "max_population" in params:
+        params["max_population"] = int(max(int(params["max_population"]), int(params["num_agents"])))
     return params
 
 
@@ -386,22 +476,41 @@ def stage_search(args, targets, out: Path) -> pd.DataFrame:
     return agg_r
 
 
+def _resolve_csv(out: Path, name: str) -> Path:
+    path = Path(name)
+    if path.is_absolute():
+        return path
+    return out / path if (out / path).exists() else PROJECT_ROOT / path
+
+
 def stage_heldout(args, targets, out: Path) -> pd.DataFrame:
-    pooled = pd.concat([pd.read_csv(out / name) for name in args.candidate_files.split(",")], ignore_index=True)
+    """Top 3 pooled candidates (eligible to be chosen) plus optional reference configs (reported only)."""
+    pooled = pd.concat([pd.read_csv(_resolve_csv(out, name)) for name in args.candidate_files.split(",")],
+                       ignore_index=True)
     top = rank(pooled.drop_duplicates("config_id")).head(3)
     configs = {row.config_id: json.loads(row.params_json) for _, row in top.iterrows()}
+    roles = {cid: "candidate" for cid in configs}
+    for item in filter(None, (args.reference_configs or "").split(",")):
+        path, config_id = item.rsplit(":", 1)
+        table = pd.read_csv(_resolve_csv(out, path))
+        configs[config_id] = json.loads(table[table.config_id == config_id].iloc[0].params_json)
+        roles[config_id] = "reference"
     seeds = parse_seeds(args.heldout_seeds)
     runs = run_jobs(jobs_for(configs, ["calibration", "random", "homeostatic"], seeds, args.horizon), args.workers)
     runs.to_csv(out / "heldout_runs.csv", index=False)
     agg = aggregate(runs, targets).merge(params_table(configs), on="config_id")
+    agg.insert(1, "role", agg.config_id.map(roles))
     agg = rank(agg)
     agg.to_csv(out / "heldout_configs.csv", index=False)
     return agg
 
 
 def chosen_params(out: Path) -> Tuple[str, Dict[str, object]]:
+    """Best held-out candidate under the fixed ranking (reference configs are never chosen)."""
     agg = pd.read_csv(out / "heldout_configs.csv")
-    row = agg.iloc[0]
+    if "role" in agg:
+        agg = agg[agg.role == "candidate"]
+    row = rank(agg).iloc[0]
     return str(row.config_id), json.loads(row.params_json)
 
 
@@ -413,8 +522,13 @@ def stage_sensitivity(args, targets, out: Path) -> pd.DataFrame:
         for sign, factor in (("minus20", 0.8), ("plus20", 1.2)):
             p = dict(base)
             value = float(base[key]) * factor
+            if key not in base:
+                continue
+            founders = int(base.get("num_agents", load_base_env()["num_agents"]))
             if key == "max_population":
-                value = max(int(load_base_env()["num_agents"]), int(round(value)))  # >= founders
+                value = max(founders, int(round(value)))  # the cap must hold the founders
+            if key == "num_agents":
+                value = min(int(round(value)), int(base.get("max_population", founders)))
             p[key] = int(round(value)) if key in INT_KEYS else float(round(value, 5))
             configs[f"{key}_{sign}"] = p  # deliberately no repair(): report what breaks
     runs = run_jobs(jobs_for(configs, ["calibration", "random"], seeds, args.horizon), args.workers)
@@ -423,6 +537,129 @@ def stage_sensitivity(args, targets, out: Path) -> pd.DataFrame:
     agg.insert(1, "chosen_config_id", chosen_id)
     agg.to_csv(out / "sensitivity_configs.csv", index=False)
     return agg
+
+
+# ----------------------------------------------------------------------------- graded selection
+def child_records(log: Mapping[str, object], window: int) -> List[Dict[str, object]]:
+    """One row per child: spawn food density and whether it survived ``window`` steps after its birth step.
+
+    ``survived`` means alive after global step ``birth_step + window`` (``death_step`` None or larger).
+    Children whose window extends past the last executed step are marked ``censored`` and excluded
+    from survival statistics.
+    """
+    lineage = log["lineage"]
+    executed = len(log["live_after"])
+    offspring: Dict[int, int] = {int(u): 0 for u in lineage}
+    for record in lineage.values():
+        if record["parent_uid"] is not None:
+            offspring[int(record["parent_uid"])] += 1
+    rows = []
+    for uid, density in sorted(log["spawn_density"].items()):
+        record = lineage[uid]
+        birth, death = int(record["birth_step"]), record["death_step"]
+        rows.append({
+            "child_uid": int(uid),
+            "birth_step": birth,
+            "spawn_food_density": float(density),
+            "censored": int(birth + window >= executed),
+            "survived": int(death is None or int(death) > birth + window),
+            "offspring": offspring[int(uid)],
+        })
+    return rows
+
+
+def graded_job(job: Tuple[Dict[str, object], float, int, int]) -> Tuple[Dict[str, object], List[Dict[str, object]]]:
+    params, epsilon, seed, horizon = job
+    env_config, episodes = build_env_config(params, horizon)
+    log = simulate(env_config, episodes, f"calibration_eps{epsilon}", seed, horizon=horizon)
+    row = {"epsilon": epsilon, "seed": seed}
+    row.update(compute_metrics(log))
+    children = [{"epsilon": epsilon, "seed": seed, **c}
+                for c in child_records(log, int(env_config["child_initial_cooldown"]))]
+    return row, children
+
+
+def r_squared(y: np.ndarray, design: np.ndarray) -> float:
+    """OLS R^2 of ``y`` on ``design`` (design includes the intercept column)."""
+    coef, *_ = np.linalg.lstsq(design, y, rcond=None)
+    resid = y - design @ coef
+    total = float(np.sum((y - y.mean()) ** 2))
+    return float(1.0 - np.sum(resid ** 2) / total) if total > 0 else float("nan")
+
+
+def variance_decomposition(children: pd.DataFrame) -> Dict[str, float]:
+    """Share of variance in child survival explained by spawn food density vs. policy (epsilon level)."""
+    data = children[children.censored == 0]
+    y = data.survived.to_numpy(dtype=float)
+    ones = np.ones((len(data), 1))
+    density = data[["spawn_food_density"]].to_numpy(dtype=float)
+    levels = sorted(data.epsilon.unique())
+    dummies = np.column_stack([(data.epsilon == lv).to_numpy(dtype=float) for lv in levels[1:]]) \
+        if len(levels) > 1 else np.zeros((len(data), 0))
+    r2_density = r_squared(y, np.hstack([ones, density]))
+    r2_policy = r_squared(y, np.hstack([ones, dummies]))
+    r2_both = r_squared(y, np.hstack([ones, dummies, density]))
+    return {
+        "n_children": int(len(data)),
+        "n_censored_excluded": int((children.censored == 1).sum()),
+        "r2_density_only": r2_density,
+        "r2_policy_only": r2_policy,
+        "r2_density_and_policy": r2_both,
+        "unique_r2_density": r2_both - r2_policy,
+        "unique_r2_policy": r2_both - r2_density,
+    }
+
+
+def stage_graded(args, targets, out: Path) -> pd.DataFrame:
+    chosen_id, params = chosen_params(out)
+    seeds = parse_seeds(args.heldout_seeds)
+    jobs = [(dict(params), float(eps), int(s), args.horizon) for eps in EPSILON_LEVELS for s in seeds]
+    if args.workers <= 1:
+        results = [graded_job(job) for job in jobs]
+    else:
+        with ProcessPoolExecutor(max_workers=args.workers) as pool:
+            results = list(pool.map(graded_job, jobs, chunksize=1))
+    runs = pd.DataFrame([r for r, _ in results])
+    children = pd.DataFrame([c for _, cs in results for c in cs])
+    runs.to_csv(out / "graded_runs.csv", index=False)
+    children.to_csv(out / "graded_children.csv", index=False)
+    rows = []
+    for eps, group in runs.groupby("epsilon"):
+        kids = children[(children.epsilon == eps) & (children.censored == 0)]
+        rows.append({
+            "chosen_config_id": chosen_id,
+            "epsilon": eps,
+            "n_seeds": int(len(group)),
+            "extinction_rate": float(group.extinct.mean()),
+            "median_survival_steps": float(group.survival_steps.median()),
+            "mean_survival_steps": float(group.survival_steps.mean()),
+            "mean_offspring_per_agent": float(group.offspring_per_agent.mean()),
+            "child_survival_rate": float(kids.survived.mean()) if len(kids) else float("nan"),
+            "mean_live": float(group.mean_live.mean()),
+            "median_max_generation": float(group.max_generation.median()),
+        })
+    summary = pd.DataFrame(rows).sort_values("epsilon").reset_index(drop=True)
+    for col, direction in (("mean_survival_steps", -1), ("mean_offspring_per_agent", -1),
+                           ("child_survival_rate", -1), ("extinction_rate", 1)):
+        diffs = np.diff(summary[col].to_numpy()) * direction
+        summary[f"monotonic_{col}"] = bool(np.all(diffs <= 0)) if direction == -1 else bool(np.all(diffs >= 0))
+    summary.to_csv(out / "graded_summary.csv", index=False)
+    import matplotlib.pyplot as plt
+
+    fig, axes = plt.subplots(1, 3, figsize=(13, 3.6))
+    for ax, col, label in zip(axes, ("mean_survival_steps", "mean_offspring_per_agent", "child_survival_rate"),
+                              ("mean run survival (steps)", "offspring per agent", "child survival rate")):
+        ax.plot(summary.epsilon, summary[col], marker="o")
+        ax.set_xlabel("epsilon (uniform-noise share)")
+        ax.set_ylabel(label)
+    fig.suptitle(f"Graded selection: CalibrationPolicy + epsilon noise, held-out seeds ({chosen_id})", fontsize=10)
+    fig.tight_layout()
+    fig.savefig(out / "chosen_graded_selection.png", dpi=120)
+    plt.close(fig)
+    pd.DataFrame([{"chosen_config_id": chosen_id, "survival_window_steps": int(
+        build_env_config(params, args.horizon)[0]["child_initial_cooldown"]), **variance_decomposition(children)}]
+    ).to_csv(out / "graded_variance.csv", index=False)
+    return summary
 
 
 # ----------------------------------------------------------------------------- outputs
@@ -442,7 +679,8 @@ def timeseries_for_chosen(args, out: Path) -> None:
             for frac in fractions:
                 steps = int(round(frac * args.horizon))
                 div_rows.append({"policy": policy, "seed": seed, "step": steps,
-                                 "lineages_alive": lineages_alive_at(log["lineage"], steps)})
+                                 "lineages_alive": lineages_alive_at(log["lineage"], steps),
+                                 "depth3_lineages_alive": depth_lineages_at(log["lineage"], steps, 3)})
     pd.DataFrame(pop_rows).to_csv(out / "chosen_population_timeseries.csv", index=False)
     pd.DataFrame(div_rows).to_csv(out / "chosen_lineage_diversity.csv", index=False)
     make_plots(out, int(env_config["max_population"]), chosen_id)
@@ -466,6 +704,7 @@ def turnover_diagnostics(args, out: Path) -> pd.DataFrame:
             "founder_last_death": max((r["death_step"] or args.horizon) for r in founders),
             "agents_ever": len(lineage),
             "deaths": len(dead_life),
+            "aged_deaths": sum(1 for r in lineage.values() if r.get("death_cause") == "age"),
             "median_lifespan_dead": float(np.median(dead_life)) if dead_life else float("nan"),
             "alive_end": len(alive_end),
             "min_gen_alive_end": min(r["generation"] for r in alive_end) if alive_end else -1,
@@ -498,16 +737,20 @@ def make_plots(out: Path, max_pop: int, chosen_id: str) -> None:
     plt.close(fig)
 
     div = pd.read_csv(out / "chosen_lineage_diversity.csv")
-    fig, ax = plt.subplots(figsize=(7, 4))
-    for policy, group in div.groupby("policy"):
-        stats = group.groupby("step").lineages_alive.quantile([0.25, 0.5, 0.75]).unstack()
-        ax.plot(stats.index, stats[0.5], marker="o", ms=3, label=f"{policy} (median)", color=colors[policy],
-                **styles[policy])
-        ax.fill_between(stats.index, stats[0.25], stats[0.75], alpha=0.2, color=colors[policy])
-    ax.set_xlabel("global step")
-    ax.set_ylabel("founder lineages with a living member")
-    ax.set_title(f"Lineage diversity, held-out seeds ({chosen_id}); band = IQR")
-    ax.legend(fontsize=8)
+    panels = [("lineages_alive", "founder lineages with a living member")]
+    if "depth3_lineages_alive" in div:
+        panels.append(("depth3_lineages_alive", "distinct living lineages at ancestor depth 3"))
+    fig, axes = plt.subplots(1, len(panels), figsize=(7 * len(panels), 4), squeeze=False)
+    for ax, (column, label) in zip(axes[0], panels):
+        for policy, group in div.groupby("policy"):
+            stats = group.groupby("step")[column].quantile([0.25, 0.5, 0.75]).unstack()
+            ax.plot(stats.index, stats[0.5], marker="o", ms=3, label=f"{policy} (median)", color=colors[policy],
+                    **styles[policy])
+            ax.fill_between(stats.index, stats[0.25], stats[0.75], alpha=0.2, color=colors[policy])
+        ax.set_xlabel("global step")
+        ax.set_ylabel(label)
+        ax.set_title(f"{label}\nheld-out seeds ({chosen_id}); band = IQR", fontsize=10)
+        ax.legend(fontsize=8)
     fig.tight_layout()
     fig.savefig(out / "chosen_lineage_diversity.png", dpi=120)
     plt.close(fig)
@@ -553,7 +796,12 @@ def write_calibrated_config(args, out: Path, path: Path) -> None:
 
 def main(argv: Optional[Sequence[str]] = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--stage", choices=["search", "heldout", "sensitivity", "outputs", "all"], default="all")
+    parser.add_argument("--stage", choices=["search", "heldout", "sensitivity", "outputs", "graded", "all"],
+                        default="all")
+    parser.add_argument("--space", choices=["round1", "round2"], default="round1",
+                        help="round2 adds num_agents (4-8), max_age (>= 3 * birth_cooldown) and caps 8-24")
+    parser.add_argument("--reference-configs", default="",
+                        help="comma-separated csv:config_id entries evaluated on held-out seeds but never chosen")
     parser.add_argument("--search-seeds", default="0-9")
     parser.add_argument("--heldout-seeds", default="1000-1019")
     parser.add_argument("--horizon", type=int, default=2000, help="global steps per lineage run")
@@ -572,6 +820,8 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
                         help="comma-separated refine CSVs pooled for held-out top-3 selection")
     args = parser.parse_args(argv)
 
+    if args.space == "round2":
+        SEARCH_SPACE.update(ROUND2_SPACE)
     if args.space_json:
         for key, (low, high, kind) in json.loads(args.space_json).items():
             SEARCH_SPACE[key] = (tuple(low) if kind == "choice" else low, high, kind)
@@ -585,7 +835,7 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     timings = {}
     if (out / "timings.json").exists():
         timings = json.loads((out / "timings.json").read_text())
-    stages = ["search", "heldout", "sensitivity", "outputs"] if args.stage == "all" else [args.stage]
+    stages = ["search", "heldout", "sensitivity", "outputs", "graded"] if args.stage == "all" else [args.stage]
     for stage in stages:
         start = time.time()
         if stage == "search":
@@ -594,6 +844,8 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
             stage_heldout(args, targets, out)
         elif stage == "sensitivity":
             stage_sensitivity(args, targets, out)
+        elif stage == "graded":
+            stage_graded(args, targets, out)
         elif stage == "outputs":
             timeseries_for_chosen(args, out)
             config_out = Path(args.config_out)

@@ -45,8 +45,8 @@ BIRTHS_COLUMNS = [
     "parent_genome_id", "child_genome_id",
 ]
 LINEAGE_COLUMNS = [
-    "uid", "parent_uid", "generation", "birth_step", "birth_episode", "death_step", "death_episode", "slot",
-    "genome_id",
+    "uid", "parent_uid", "generation", "birth_step", "birth_episode", "death_step", "death_episode",
+    "death_cause", "slot", "genome_id",
 ]
 
 

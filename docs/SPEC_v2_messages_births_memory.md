@@ -161,6 +161,17 @@ Steps 1–4 and 7–8 are identical to Paper 1.
 
 Both settings equal Paper 1 when births are off and no agent has died; with deaths, only `"founders"` reproduces Paper 1 exactly.
 
+**Ageing** (`max_age`, default `None` = off).
+
+- When set (an integer ≥ 1; smaller values raise `ValueError`), an agent dies at the step-order death check once `global_step − birth_step >= max_age`. Age is counted in run steps (`global_step`), so it carries across episodes of a lineage run.
+- The check runs in the same pass as starvation, after regen. An agent that both starves and ages in one step is recorded as `"starvation"`.
+- Consequently `death_step − birth_step == max_age` for every ageing death. Founders (born at step 0, before the first action) take `max_age + 1` actions; children (born during a step, first acting on the next) take `max_age` actions, minus any `child_initial_cooldown` they spend unable to reproduce (they can still move and forage).
+- An ageing death is otherwise identical to starvation: energy is set to `death_threshold`, a corpse is left in `env.corpses`, and the slot becomes reusable by births under the usual fill order (empty slots before dead ones).
+- Lineage records carry `death_cause` (`"starvation"` | `"age"` | `None` while alive). `set_agent_energy` deaths are recorded as `"starvation"`. `lineage.csv` adds a `death_cause` column.
+- `env.age_of_slot(slot)` returns the current age. `get_agent_view` adds `"age"`, and `rules()` includes `max_age`.
+- The renderer adds the rule line "An agent dies when its age reaches N steps." and the status line "Your age: X of N steps" only when `max_age` is set, so the golden prompt with ageing off is unchanged.
+- With `max_age` unset the env is unchanged, and the all-features-off equivalence with Paper 1 still holds (tested).
+
 ## Observation layout
 
 Per slot, with P = 2·`obs_radius` + 1, the vector is the following blocks in order:

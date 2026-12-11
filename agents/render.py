@@ -101,6 +101,10 @@ def _rule_lines(view: Dict[str, object]) -> List[str]:
         f"- An agent whose energy falls to {fmt(rules['death_threshold'])} or below dies and leaves a corpse.",
         f"- Energy cannot exceed {fmt(rules['max_energy'])}.",
         "- Moving into the edge of the world leaves you where you are.",
+    ]
+    if rules.get("max_age") is not None:
+        lines.append(f"- An agent dies when its age reaches {int(rules['max_age'])} steps.")
+    lines += [
         "- What each action does:",
         f"  {labels['move_N']}: move north. {labels['move_E']}: move east. "
         f"{labels['move_S']}: move south. {labels['move_W']}: move west.",
@@ -196,6 +200,8 @@ def render_prompt(agent_view: Dict[str, object], memory: Sequence[Dict[str, obje
     lines.append(f"Step: {view['step']} of {view['max_steps']} (episode {view['episode']})")
     if view["rules"]["births_enabled"]:
         lines.append(f"Steps until reproduction is off cooldown: {view['cooldown_remaining']}")
+    if view["rules"].get("max_age") is not None:
+        lines.append(f"Your age: {view['age']} of {int(view['rules']['max_age'])} steps")
     lines.append("")
     lines += _memory_lines(memory, config.get("memory_in_prompt"))
     lines.append("")
