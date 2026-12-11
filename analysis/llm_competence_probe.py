@@ -199,7 +199,7 @@ def stage_score(args) -> None:
     assert lt.texts[:4] == [" N", " E", " S", " W"], lt.texts
     ids = [tok.encode(build_chat_prompt(tok, s["prompt"]), add_special_tokens=False) for s in states]
     masks = np.array([s["mask"] for s in states])
-    scorer = TransformersScorer(args.model, lt.token_ids, [], device="cpu", dtype=args.dtype, tokenizer=tok,
+    scorer = TransformersScorer(args.model, lt.token_ids, [], device=args.device, dtype=args.dtype, tokenizer=tok,
                                 lora_rank=8, max_batch=1)
     model_cfg = load_hf_config(args.model)
     backend = LoRAGenomeBackend(args.model, model_config=model_cfg, founder_sigma=args.founder_sigma,
@@ -230,7 +230,7 @@ def stage_score(args) -> None:
         print(f"{name}: {timing[name]:.1f} s for {len(ids)} states", flush=True)
         if gid is not None:
             scorer.sync_adapters({})
-    summary = {"model": args.model, "dtype": args.dtype, "torch": torch.__version__, "threads": torch.get_num_threads(),
+    summary = {"model": args.model, "dtype": args.dtype, "device": args.device, "torch": torch.__version__, "threads": torch.get_num_threads(),
                "n_states": len(states), "prompt_tokens": {"mean": float(np.mean([len(x) for x in ids])),
                                                           "max": int(max(len(x) for x in ids))},
                "founder_sigma": args.founder_sigma, "mutation_sigma": args.mutation_sigma,
@@ -265,6 +265,7 @@ def main(argv=None):
     ap.add_argument("--sample-seed", type=int, default=0)
     ap.add_argument("--model", default="Qwen/Qwen2.5-1.5B-Instruct")
     ap.add_argument("--dtype", default="float32")
+    ap.add_argument("--device", default="cpu")
     ap.add_argument("--tag", default="qwen15_fp32")
     ap.add_argument("--n-founders", type=int, default=3)
     ap.add_argument("--n-children", type=int, default=2)

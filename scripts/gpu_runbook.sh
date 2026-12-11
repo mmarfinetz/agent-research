@@ -8,7 +8,7 @@
 # Writes everything under runs/llm_gpu/ (logs, JSON results) and runs/v2_2/llm_lora_smoke/.
 set -euo pipefail
 
-STEPS="${STEPS:-env cpu_tests tests bench smoke summary}"
+STEPS="${STEPS:-env cpu_tests tests bench probe bc_timing smoke summary}"
 VENV="${VENV:-.venv-llm}"
 MODEL="${V2_LLM_MODEL:-Qwen/Qwen2.5-1.5B-Instruct}"
 OUT=runs/llm_gpu
@@ -51,6 +51,20 @@ if has_step bench; then
       --out "$OUT/bench.json" 2>&1 | tee "$OUT/bench.log"
   "$PY" analysis/bench_llm_policy.py --backend vllm --pops 16 --steps 60 --warmup 5 \
       --section-order observation_first --out "$OUT/bench_vllm_obs_first.json" 2>&1 | tee "$OUT/bench_obs_first.log"
+fi
+
+if has_step probe; then
+  echo "== competence probe on GPU (bf16; the same 200 states as analysis/llm_probe/states.json) =="
+  mkdir -p "$OUT/probe"
+  cp analysis/llm_probe/states.json "$OUT/probe/states.json"
+  "$PY" analysis/llm_competence_probe.py --stage score --dtype bfloat16 --device cuda --tag gpu_qwen15_bf16 \
+      --out-dir "$OUT/probe" 2>&1 | tee "$OUT/probe.log"
+fi
+
+if has_step bc_timing; then
+  echo "== behaviour-cloning step timing (LoRA r8 q,v; bf16; batch 1) =="
+  "$PY" analysis/llm_bc_step_timing.py --device cuda --dtypes bfloat16 --n 8 --out "$OUT/bc_step_timing.json" \
+      2>&1 | tee "$OUT/bc_timing.log"
 fi
 
 if has_step smoke; then

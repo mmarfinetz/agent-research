@@ -28,6 +28,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--model", default="Qwen/Qwen2.5-1.5B-Instruct")
     ap.add_argument("--dtypes", default="bfloat16,float32")
+    ap.add_argument("--device", default="cpu")
     ap.add_argument("--n", type=int, default=4, help="timed examples per measurement (after 1 warm-up)")
     ap.add_argument("--out", default="analysis/llm_probe/bc_step_timing.json")
     args = ap.parse_args(argv)
@@ -43,23 +44,29 @@ def main(argv=None):
         ids = tok.encode(build_chat_prompt(tok, s["prompt"]), add_special_tokens=False)
         legal = [i for i, m in enumerate(s["mask"]) if m > 0]
         examples.append((ids, lt.token_ids[legal[0]]))  # any legal label: timing does not depend on which
-    res = {"model": args.model, "torch": torch.__version__, "threads": torch.get_num_threads(),
+    res = {"model": args.model, "device": args.device,
+           "gpu": torch.cuda.get_device_name(0) if args.device.startswith("cuda") else None, "torch": torch.__version__, "threads": torch.get_num_threads(),
            "prompt_tokens_mean": float(np.mean([len(e[0]) for e in examples[1:]])), "results": {}}
     for dt in args.dtypes.split(","):
-        base = AutoModelForCausalLM.from_pretrained(args.model, dtype=getattr(torch, dt))
+        base = AutoModelForCausalLM.from_pretrained(args.model, dtype=getattr(torch, dt)).to(args.device)
         model = get_peft_model(base, LoraConfig(r=8, lora_alpha=16, target_modules=["q_proj", "v_proj"],
                                                 lora_dropout=0.0, bias="none", task_type="CAUSAL_LM"))
         model.gradient_checkpointing_disable() if hasattr(model, "gradient_checkpointing_disable") else None
         opt = torch.optim.AdamW([p for p in model.parameters() if p.requires_grad], lr=1e-4)
         n_train = sum(p.numel() for p in model.parameters() if p.requires_grad)
 
+        def sync():
+            if args.device.startswith("cuda"):
+                torch.cuda.synchronize()
+
         def fwd(ids):
             with torch.no_grad():
-                model(input_ids=torch.tensor([ids]), use_cache=False, logits_to_keep=1)
+                model(input_ids=torch.tensor([ids], device=args.device), use_cache=False, logits_to_keep=1)
 
         def train(ids, target):
-            out = model(input_ids=torch.tensor([ids]), use_cache=False, logits_to_keep=1)
-            loss = torch.nn.functional.cross_entropy(out.logits[:, -1, :].float(), torch.tensor([target]))
+            out = model(input_ids=torch.tensor([ids], device=args.device), use_cache=False, logits_to_keep=1)
+            loss = torch.nn.functional.cross_entropy(out.logits[:, -1, :].float(),
+                                                     torch.tensor([target], device=args.device))
             loss.backward()
             opt.step()
             opt.zero_grad(set_to_none=True)
@@ -67,14 +74,18 @@ def main(argv=None):
 
         model.eval()
         fwd(examples[0][0])
+        sync()
         t0 = time.perf_counter()
         for ids, _ in examples[1:]:
             fwd(ids)
+        sync()
         t_f = (time.perf_counter() - t0) / args.n
         model.train()
         train(*examples[0])
+        sync()
         t0 = time.perf_counter()
         losses = [train(ids, tgt) for ids, tgt in examples[1:]]
+        sync()
         t_t = (time.perf_counter() - t0) / args.n
         res["results"][dt] = {"forward_seconds_per_example": t_f, "train_step_seconds_per_example": t_t,
                               "train_over_forward": t_t / t_f, "trainable_params": n_train,
