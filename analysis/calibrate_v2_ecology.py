@@ -297,6 +297,10 @@ def compute_metrics(log: Mapping[str, object]) -> Dict[str, float]:
     out["aged_death_fraction"] = (float(sum(r.get("death_cause") == "age" for r in deaths) / len(deaths))
                                   if deaths else float("nan"))
     out["offspring_per_agent"] = float((len(lineage) - log["num_founders"]) / len(lineage))
+    lifespans = [int(r["death_step"]) - int(r["birth_step"]) for r in lineage.values() if r["death_step"] is not None]
+    out["mean_completed_lifespan"] = float(np.mean(lifespans)) if lifespans else float("nan")
+    out["starvation_deaths"] = float(sum(r.get("death_cause") == "starvation" for r in deaths))
+    out["deaths"] = float(len(deaths))
     mean_live_executed = float(np.mean(log["live_after"])) if executed else 0.0
     out.update(effective_population_size(lineage, mean_live_executed))
     return out
@@ -644,6 +648,46 @@ def variance_decomposition(children: pd.DataFrame) -> Dict[str, float]:
     }
 
 
+GRADED_DECLINE_COLUMNS = ("mean_survival_steps", "mean_completed_lifespan", "mean_offspring_per_completed_life",
+                          "mean_offspring_per_agent", "child_survival_rate")
+
+
+def graded_summary(runs: pd.DataFrame, children: pd.DataFrame, chosen_id: str) -> pd.DataFrame:
+    """Per-epsilon summary. ``nonincreasing_<col>``: every step to a higher epsilon is <= the previous
+    value; ``strict_decline_<col>``: every step is < the previous value. Extinction and the starvation share
+    of deaths are expected to rise with epsilon (``nondecreasing_`` / ``strict_rise_``)."""
+    rows = []
+    for eps, group in runs.groupby("epsilon"):
+        kids = children[(children.epsilon == eps) & (children.censored == 0)]
+        deaths = float(group.deaths.sum()) if "deaths" in group else float("nan")
+        rows.append({
+            "chosen_config_id": chosen_id,
+            "epsilon": eps,
+            "n_seeds": int(len(group)),
+            "extinction_rate": float(group.extinct.mean()),
+            "median_survival_steps": float(group.survival_steps.median()),
+            "mean_survival_steps": float(group.survival_steps.mean()),
+            "mean_completed_lifespan": float(group.mean_completed_lifespan.mean()) if "mean_completed_lifespan" in group else float("nan"),
+            "mean_offspring_per_completed_life": float(group.offspring_mean_completed.mean()),
+            "mean_offspring_per_agent": float(group.offspring_per_agent.mean()),
+            "starvation_share_of_deaths": float(group.starvation_deaths.sum() / deaths) if deaths else float("nan"),
+            "child_survival_rate": float(kids.survived.mean()) if len(kids) else float("nan"),
+            "mean_live": float(group.mean_live.mean()),
+            "mean_births": float(group.births.mean()),
+            "median_max_generation": float(group.max_generation.median()),
+        })
+    summary = pd.DataFrame(rows).sort_values("epsilon").reset_index(drop=True)
+    for col in GRADED_DECLINE_COLUMNS:
+        d = np.diff(summary[col].to_numpy())
+        summary[f"nonincreasing_{col}"] = bool(np.all(d <= 0))
+        summary[f"strict_decline_{col}"] = bool(np.all(d < 0))
+    for col in ("extinction_rate", "starvation_share_of_deaths"):
+        d = np.diff(summary[col].to_numpy())
+        summary[f"nondecreasing_{col}"] = bool(np.all(d >= 0))
+        summary[f"strict_rise_{col}"] = bool(np.all(d > 0))
+    return summary
+
+
 def stage_graded(args, targets, out: Path) -> pd.DataFrame:
     chosen_id, params = chosen_params(out)
     seeds = parse_seeds(args.heldout_seeds)
@@ -657,32 +701,15 @@ def stage_graded(args, targets, out: Path) -> pd.DataFrame:
     children = pd.DataFrame([c for _, cs in results for c in cs])
     runs.to_csv(out / "graded_runs.csv", index=False)
     children.to_csv(out / "graded_children.csv", index=False)
-    rows = []
-    for eps, group in runs.groupby("epsilon"):
-        kids = children[(children.epsilon == eps) & (children.censored == 0)]
-        rows.append({
-            "chosen_config_id": chosen_id,
-            "epsilon": eps,
-            "n_seeds": int(len(group)),
-            "extinction_rate": float(group.extinct.mean()),
-            "median_survival_steps": float(group.survival_steps.median()),
-            "mean_survival_steps": float(group.survival_steps.mean()),
-            "mean_offspring_per_agent": float(group.offspring_per_agent.mean()),
-            "child_survival_rate": float(kids.survived.mean()) if len(kids) else float("nan"),
-            "mean_live": float(group.mean_live.mean()),
-            "median_max_generation": float(group.max_generation.median()),
-        })
-    summary = pd.DataFrame(rows).sort_values("epsilon").reset_index(drop=True)
-    for col, direction in (("mean_survival_steps", -1), ("mean_offspring_per_agent", -1),
-                           ("child_survival_rate", -1), ("extinction_rate", 1)):
-        diffs = np.diff(summary[col].to_numpy()) * direction
-        summary[f"monotonic_{col}"] = bool(np.all(diffs <= 0)) if direction == -1 else bool(np.all(diffs >= 0))
+    summary = graded_summary(runs, children, chosen_id)
     summary.to_csv(out / "graded_summary.csv", index=False)
     import matplotlib.pyplot as plt
 
-    fig, axes = plt.subplots(1, 3, figsize=(13, 3.6))
-    for ax, col, label in zip(axes, ("mean_survival_steps", "mean_offspring_per_agent", "child_survival_rate"),
-                              ("mean run survival (steps)", "offspring per agent", "child survival rate")):
+    fig, axes = plt.subplots(1, 4, figsize=(16, 3.6))
+    for ax, col, label in zip(axes, ("mean_completed_lifespan", "mean_offspring_per_completed_life",
+                                     "child_survival_rate", "starvation_share_of_deaths"),
+                              ("mean completed lifespan (steps)", "offspring per completed life",
+                               "child survival rate", "starvation share of deaths")):
         ax.plot(summary.epsilon, summary[col], marker="o")
         ax.set_xlabel("epsilon (uniform-noise share)")
         ax.set_ylabel(label)

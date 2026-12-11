@@ -116,6 +116,27 @@ class TestGradedHelpers(unittest.TestCase):
         self.assertEqual(fixed["max_population"], 8)
 
 
+class TestGradedSummaryFlags(unittest.TestCase):
+    def test_flags_follow_the_expected_direction(self):
+        from analysis.calibrate_v2_ecology import graded_summary
+
+        def runs(vals):
+            return pd.DataFrame({"epsilon": [0.0, 0.1, 0.2], "extinct": [0, 0, 0], "survival_steps": [10, 10, 10],
+                                 "mean_completed_lifespan": vals, "offspring_mean_completed": vals,
+                                 "offspring_per_agent": vals, "starvation_deaths": [1, 2, 3], "deaths": [4, 4, 4],
+                                 "mean_live": [3, 3, 3], "births": [1, 1, 1], "max_generation": [1, 1, 1]})
+        kids = pd.DataFrame({"epsilon": [0.0, 0.1, 0.2], "censored": [0, 0, 0], "survived": [1, 1, 0]})
+        down = graded_summary(runs([3.0, 2.0, 1.0]), kids, "x").iloc[0]
+        self.assertTrue(down.strict_decline_mean_completed_lifespan)
+        self.assertTrue(down.nonincreasing_mean_survival_steps)
+        self.assertFalse(down.strict_decline_mean_survival_steps)  # flat
+        self.assertTrue(down.nonincreasing_child_survival_rate)
+        self.assertTrue(down.strict_rise_starvation_share_of_deaths)
+        up = graded_summary(runs([1.0, 2.0, 3.0]), kids, "x").iloc[0]
+        self.assertFalse(up.nonincreasing_mean_offspring_per_agent)
+        self.assertFalse(up.strict_decline_mean_offspring_per_completed_life)
+
+
 class TestRankingTieBreak(unittest.TestCase):
     def test_min_margin_breaks_ties_after_targets_and_misses(self):
         from analysis.calibrate_v2_ecology import DEFAULT_TARGETS, rank, target_margins
