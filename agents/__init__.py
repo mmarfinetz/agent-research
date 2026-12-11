@@ -5,10 +5,11 @@ Nothing here imports an LLM library at module import time; LLM backends load laz
 
 from .genome import GenomeRegistry, VectorGenomeBackend
 from .memory import MemoryBank
-from .policy import HomeostaticPolicy, LLMLogitPolicy, Policy, RandomPolicy
+from .policy import CalibrationPolicy, HomeostaticPolicy, LLMLogitPolicy, Policy, RandomPolicy
 from .render import render_prompt, summarize_view
 
 __all__ = [
+    "CalibrationPolicy",
     "GenomeRegistry",
     "HomeostaticPolicy",
     "LLMLogitPolicy",

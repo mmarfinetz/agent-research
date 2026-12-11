@@ -140,6 +140,31 @@ class HomeostaticPolicy(Policy):
         return _normalize_rows(probs, masks)
 
 
+class CalibrationPolicy(HomeostaticPolicy):
+    """Fixed scripted reference used to calibrate the V2 ecology (``docs/V2_CALIBRATION_MEMO.md``).
+
+    Built on :class:`HomeostaticPolicy` with three fixed changes:
+
+    * reproduces whenever ``reproduce`` is legal (energy >= birth_threshold, off cooldown);
+    * forages up to ``forage_ceiling``; the default (``None``) is the view's ``max_energy``,
+      so the agent never idles while it can still gain energy;
+    * emits a uniformly chosen legal signal with fixed probability ``signal_prob``
+      (default 0.02), so the ecology has to absorb the cost of signalling.
+
+    It is a competent-but-simple reference for calibration, not a model of LLM behaviour.
+    Its parameters are part of the calibration protocol and should stay fixed across runs.
+    """
+
+    def __init__(self, forage_ceiling: Optional[float] = None, signal_prob: float = 0.02) -> None:
+        super().__init__(forage_ceiling=forage_ceiling, reproduce_when_legal=True, signal_prob=signal_prob)
+        self._ceiling_from_view = forage_ceiling is None
+
+    def choose(self, view: Dict[str, object]) -> int:
+        if self._ceiling_from_view:
+            self.forage_ceiling = float(view["max_energy"])
+        return super().choose(view)
+
+
 LogitsFn = Callable[[List[str]], np.ndarray]
 
 
@@ -218,7 +243,7 @@ class LLMLogitPolicy(Policy):
         return cls(logits_fn=logits_fn, label_token_ids=token_ids, temperature=temperature)
 
 
-POLICIES = {"random": RandomPolicy, "homeostatic": HomeostaticPolicy}
+POLICIES = {"random": RandomPolicy, "homeostatic": HomeostaticPolicy, "calibration": CalibrationPolicy}
 
 
 def build_policy(spec: Dict[str, object]) -> Policy:

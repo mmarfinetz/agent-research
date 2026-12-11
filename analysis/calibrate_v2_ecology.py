@@ -1,0 +1,569 @@
+"""Calibrate the Viability World II ecology with scripted policies (CPU only).
+
+Stages (``--stage``):
+  search       Latin-hypercube coarse search + local refinement on the search seeds
+  heldout      confirm the top-3 refined candidates on the held-out seeds
+  sensitivity  one-at-a-time +/-20% changes of key parameters around the chosen config
+  all          the three stages in order, then plots and the calibrated config
+
+Policies: ``calibration`` (CalibrationPolicy), ``random`` (RandomPolicy, selection-pressure
+control) and ``homeostatic`` (pure mirror, no reproduction; survival-without-births reference).
+
+The simulation loop drives ViabilityWorldV2 directly with the same action-sampling RNG
+convention as ``agents.runner.LineageRunner`` (``RandomState([seed, 1])``). It skips prompt
+rendering, memory and genomes, which scripted policies never read
+(``tests/test_v2_calibration.py`` checks the actions match the runner's).
+
+Example::
+
+    python analysis/calibrate_v2_ecology.py --stage all --search-seeds 0-9 --heldout-seeds 1000-1019
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import os
+import sys
+import tempfile
+import time
+from concurrent.futures import ProcessPoolExecutor
+from copy import deepcopy
+from pathlib import Path
+from typing import Dict, List, Mapping, Optional, Sequence, Tuple
+
+import numpy as np
+import pandas as pd
+
+os.environ.setdefault("MPLCONFIGDIR", tempfile.gettempdir())
+os.environ.setdefault("MPLBACKEND", "Agg")
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from agents.policy import CalibrationPolicy, HomeostaticPolicy, RandomPolicy  # noqa: E402
+from envs.viability_world_v2 import ViabilityWorldV2  # noqa: E402
+
+SMOKE_CONFIG = PROJECT_ROOT / "configs" / "v2_0_symbol_births_memory_smoke.yaml"
+
+# Proposed starting targets from the researcher (configurable via --targets-json).
+DEFAULT_TARGETS: Dict[str, float] = {
+    "max_extinction_rate": 0.10,  # strictly less than
+    "min_median_max_generation": 10,
+    "min_mean_pop_fraction": 0.30,
+    "max_mean_pop_fraction": 0.80,
+    "max_frac_steps_at_cap": 0.25,  # strictly less than
+    "min_median_lineages_at_50": 2,
+    "min_random_extinction_rate": 0.80,
+}
+TARGET_NAMES = ["extinction", "generation", "pop_low", "pop_high", "cap", "diversity", "random_extinction"]
+
+DIVERSITY_FRACTIONS = (0.25, 0.5, 0.75, 1.0)
+
+# Search space: (low, high, kind). "int" rounds; "choice" samples from a tuple.
+SEARCH_SPACE: Dict[str, Tuple] = {
+    "metabolic_cost": (0.01, 0.05, "float"),
+    "food_gain": (0.2, 0.6, "float"),
+    "regen_base": (2, 14, "int"),
+    "food_density": (0.1, 0.5, "float"),
+    "food_patch_count": ((0, 0, 2, 3), None, "choice"),
+    "food_patch_boost": (1.5, 4.0, "float"),
+    "food_patch_background_scale": (0.3, 1.0, "float"),
+    "birth_threshold": (0.8, 1.45, "float"),
+    "birth_cost": (0.02, 0.25, "float"),
+    "child_endowment": (0.2, 0.6, "float"),
+    "birth_cooldown": (5, 50, "int"),
+    "child_initial_cooldown": (5, 60, "int"),
+    "max_population": ((6, 8, 10, 12), None, "choice"),
+    "episode_length": ((100, 200, 400), None, "choice"),
+    "message_cost": (0.002, 0.01, "float"),
+}
+SENSITIVITY_KEYS = [
+    "metabolic_cost", "food_gain", "regen_base", "food_density", "birth_threshold", "birth_cost",
+    "child_endowment", "birth_cooldown", "child_initial_cooldown", "max_population", "message_cost",
+]
+INT_KEYS = {k for k, v in SEARCH_SPACE.items() if v[2] == "int"} | {"max_population", "episode_length",
+                                                                    "food_patch_count"}
+
+
+# ----------------------------------------------------------------------------- utilities
+def parse_seeds(value: str) -> List[int]:
+    seeds: List[int] = []
+    for item in str(value).split(","):
+        item = item.strip()
+        if not item:
+            continue
+        if "-" in item:
+            left, right = item.split("-", 1)
+            seeds.extend(range(int(left), int(right) + 1))
+        else:
+            seeds.append(int(item))
+    return sorted(set(seeds))
+
+
+def load_base_env() -> Dict[str, object]:
+    return deepcopy(json.loads(SMOKE_CONFIG.read_text())["env"])
+
+
+def build_env_config(params: Mapping[str, object], horizon: int) -> Tuple[Dict[str, object], int]:
+    """Return (env config, episodes) for a parameter set at a fixed lineage-run horizon."""
+    env = load_base_env()
+    for key, value in params.items():
+        if key == "episode_length":
+            continue
+        env[key] = int(value) if key in INT_KEYS else float(value)
+    episode_length = int(params.get("episode_length", env["max_steps"]))
+    env["max_steps"] = episode_length
+    episodes = max(1, int(math.ceil(horizon / episode_length)))
+    return env, episodes
+
+
+def make_policy(name: str):
+    if name == "calibration":
+        return CalibrationPolicy()
+    if name == "homeostatic":
+        return HomeostaticPolicy()
+    if name == "random":
+        return RandomPolicy()
+    raise KeyError(name)
+
+
+# ----------------------------------------------------------------------------- simulation
+def simulate(env_config: Mapping[str, object], episodes: int, policy_name: str, seed: int,
+             horizon: Optional[int] = None) -> Dict[str, object]:
+    """Run one lineage run. Returns raw logs needed by :func:`compute_metrics`."""
+    env = ViabilityWorldV2(seed=seed, **dict(env_config))
+    env.reset(seed=seed)
+    policy = make_policy(policy_name)
+    action_rng = np.random.RandomState([seed, 1])
+    horizon = int(horizon if horizon is not None else episodes * env.max_steps)
+    decisions: List[int] = []  # live agents at the start of each executed step
+    live_after: List[int] = []
+    births = 0
+    for episode in range(episodes):
+        if episode > 0:
+            env.start_next_episode()
+        done = False
+        while not done and len(decisions) < horizon:
+            live = env.live_slots()
+            if not live:
+                break
+            views = [env.get_agent_view(slot) for slot in live]
+            masks = env.get_action_masks()[live]
+            probs = policy.action_probs([""] * len(live), masks, views=views)
+            actions = np.full(env.num_agents, 6, dtype=int)
+            for i, slot in enumerate(live):
+                actions[slot] = int(action_rng.choice(env.action_space_n, p=probs[i]))
+            _, _, done, info = env.step(actions)
+            births += len(info["births"])
+            decisions.append(len(live))
+            live_after.append(len(env.live_slots()))
+        if not env.live_slots() or len(decisions) >= horizon:
+            break
+    return {
+        "lineage": deepcopy(env.lineage),
+        "decisions": decisions,
+        "live_after": live_after,
+        "births": births,
+        "horizon": horizon,
+        "max_population": env.max_population,
+        "num_founders": env.num_founders,
+    }
+
+
+def founder_root(lineage: Mapping[int, Mapping[str, object]], uid: int) -> int:
+    while lineage[uid]["parent_uid"] is not None:
+        uid = int(lineage[uid]["parent_uid"])
+    return uid
+
+
+def lineages_alive_at(lineage: Mapping[int, Mapping[str, object]], steps_completed: int) -> int:
+    """Founder lineages with at least one living member after ``steps_completed`` global steps.
+
+    An agent is alive after step ``t - 1`` iff ``birth_step <= t - 1`` and it had not died by then
+    (``death_step`` is None or ``> t - 1``). Founders have ``birth_step = 0``.
+    """
+    last = steps_completed - 1
+    roots = set()
+    for uid, record in lineage.items():
+        born = int(record["birth_step"]) <= last if steps_completed > 0 else int(record["generation"]) == 0
+        died = record["death_step"] is not None and int(record["death_step"]) <= last
+        if born and not died:
+            roots.add(founder_root(lineage, int(uid)))
+    return len(roots)
+
+
+def compute_metrics(log: Mapping[str, object]) -> Dict[str, float]:
+    """Per-lineage-run metrics. Steps after extinction count as zero population."""
+    horizon = int(log["horizon"])
+    max_pop = int(log["max_population"])
+    live_after = np.zeros(horizon, dtype=float)
+    executed = len(log["live_after"])
+    live_after[:executed] = log["live_after"]
+    # The loop stops only at the horizon or at extinction (episodes * max_steps >= horizon).
+    extinct = executed > 0 and int(log["live_after"][-1]) == 0
+    extinction_step = executed if extinct else None
+    lineage = log["lineage"]
+    out: Dict[str, float] = {
+        "extinct": int(extinct),
+        "extinction_step": float(extinction_step) if extinction_step is not None else float("nan"),
+        "survival_steps": float(executed if extinct else horizon),
+        "steps_executed": float(executed),
+        "mean_live": float(live_after.mean()),
+        "mean_pop_fraction": float(live_after.mean() / max_pop),
+        "frac_steps_at_cap": float(np.mean(live_after == max_pop)),
+        "births": float(log["births"]),
+        "births_per_1000_steps": float(1000.0 * log["births"] / executed) if executed else 0.0,
+        "max_generation": float(max(int(r["generation"]) for r in lineage.values())),
+        "agents_ever": float(len(lineage)),
+        "live_agent_steps": float(np.sum(log["decisions"])),
+    }
+    for frac in DIVERSITY_FRACTIONS:
+        out[f"lineages_at_{int(frac * 100)}"] = float(lineages_alive_at(lineage, int(round(frac * horizon))))
+    return out
+
+
+def run_job(job: Tuple[str, Dict[str, object], str, int, int]) -> Dict[str, object]:
+    config_id, params, policy_name, seed, horizon = job
+    env_config, episodes = build_env_config(params, horizon)
+    log = simulate(env_config, episodes, policy_name, seed, horizon=horizon)
+    row = {"config_id": config_id, "policy": policy_name, "seed": seed}
+    row.update(compute_metrics(log))
+    return row
+
+
+def run_jobs(jobs: Sequence[Tuple], workers: int) -> pd.DataFrame:
+    if workers <= 1:
+        rows = [run_job(job) for job in jobs]
+    else:
+        with ProcessPoolExecutor(max_workers=workers) as pool:
+            rows = list(pool.map(run_job, jobs, chunksize=1))
+    return pd.DataFrame(rows)
+
+
+# ----------------------------------------------------------------------------- scoring
+def aggregate(runs: pd.DataFrame, targets: Mapping[str, float]) -> pd.DataFrame:
+    """Per-config aggregates and per-target misses (0 = met). Never blended into one score."""
+    rows = []
+    for config_id, group in runs.groupby("config_id", sort=False):
+        cal = group[group.policy == "calibration"]
+        rnd = group[group.policy == "random"]
+        hom = group[group.policy == "homeostatic"]
+        row = {
+            "config_id": config_id,
+            "n_seeds": int(len(cal)),
+            "cal_extinction_rate": float(cal.extinct.mean()),
+            "cal_median_max_generation": float(cal.max_generation.median()),
+            "cal_mean_pop_fraction": float(cal.mean_pop_fraction.mean()),
+            "cal_frac_steps_at_cap": float(cal.frac_steps_at_cap.mean()),
+            "cal_median_lineages_at_25": float(cal.lineages_at_25.median()),
+            "cal_median_lineages_at_50": float(cal.lineages_at_50.median()),
+            "cal_median_lineages_at_75": float(cal.lineages_at_75.median()),
+            "cal_median_lineages_at_100": float(cal.lineages_at_100.median()),
+            "cal_births_per_1000_steps": float(cal.births_per_1000_steps.mean()),
+            "cal_median_survival": float(cal.survival_steps.median()),
+            "cal_mean_live_agent_steps": float(cal.live_agent_steps.mean()),
+            "cal_max_live_agent_steps": float(cal.live_agent_steps.max()),
+            "random_extinction_rate": float(rnd.extinct.mean()) if len(rnd) else float("nan"),
+            "random_median_survival": float(rnd.survival_steps.median()) if len(rnd) else float("nan"),
+            "random_median_max_generation": float(rnd.max_generation.median()) if len(rnd) else float("nan"),
+        }
+        if len(hom):
+            row["homeostatic_extinction_rate"] = float(hom.extinct.mean())
+            row["homeostatic_median_survival"] = float(hom.survival_steps.median())
+        row["gap_extinction_rate"] = row["random_extinction_rate"] - row["cal_extinction_rate"]
+        row["gap_median_survival"] = row["cal_median_survival"] - row["random_median_survival"]
+        misses = target_misses(row, targets)
+        row.update({f"miss_{k}": v for k, v in misses.items()})
+        row["targets_met"] = int(sum(v == 0.0 for v in misses.values()))
+        row["normalized_miss_sum"] = float(sum(misses.values()))
+        rows.append(row)
+    return pd.DataFrame(rows)
+
+
+def target_misses(row: Mapping[str, float], t: Mapping[str, float]) -> Dict[str, float]:
+    """Normalized distance to each target; 0.0 when met. Used to rank, reported separately."""
+    ext = row["cal_extinction_rate"]
+    pop = row["cal_mean_pop_fraction"]
+    cap = row["cal_frac_steps_at_cap"]
+    rnd = row["random_extinction_rate"]
+    return {
+        "extinction": 0.0 if ext < t["max_extinction_rate"] else (ext - t["max_extinction_rate"] + 1e-9) / (1 - t["max_extinction_rate"]),
+        "generation": max(0.0, (t["min_median_max_generation"] - row["cal_median_max_generation"]) / t["min_median_max_generation"]),
+        "pop_low": max(0.0, (t["min_mean_pop_fraction"] - pop) / t["min_mean_pop_fraction"]),
+        "pop_high": max(0.0, (pop - t["max_mean_pop_fraction"]) / (1 - t["max_mean_pop_fraction"])),
+        "cap": 0.0 if cap < t["max_frac_steps_at_cap"] else (cap - t["max_frac_steps_at_cap"] + 1e-9) / (1 - t["max_frac_steps_at_cap"]),
+        "diversity": max(0.0, (t["min_median_lineages_at_50"] - row["cal_median_lineages_at_50"]) / t["min_median_lineages_at_50"]),
+        "random_extinction": 0.0 if (not np.isnan(rnd) and rnd >= t["min_random_extinction_rate"]) else (t["min_random_extinction_rate"] - (0 if np.isnan(rnd) else rnd)) / t["min_random_extinction_rate"],
+    }
+
+
+def rank(agg: pd.DataFrame) -> pd.DataFrame:
+    return agg.sort_values(["targets_met", "normalized_miss_sum"], ascending=[False, True]).reset_index(drop=True)
+
+
+# ----------------------------------------------------------------------------- sampling
+def latin_hypercube(n: int, rng: np.random.RandomState) -> List[Dict[str, object]]:
+    keys = list(SEARCH_SPACE)
+    samples = [dict() for _ in range(n)]
+    for key in keys:
+        low, high, kind = SEARCH_SPACE[key]
+        u = (rng.permutation(n) + rng.uniform(size=n)) / n
+        for i in range(n):
+            if kind == "choice":
+                options = low
+                samples[i][key] = options[min(len(options) - 1, int(u[i] * len(options)))]
+            elif kind == "int":
+                samples[i][key] = int(round(low + u[i] * (high - low)))
+            else:
+                samples[i][key] = float(round(low + u[i] * (high - low), 4))
+    return [repair(s) for s in samples]
+
+
+def repair(params: Dict[str, object]) -> Dict[str, object]:
+    """Keep reproduction possible at threshold: threshold > cost + endowment + 0.05."""
+    params = dict(params)
+    floor = float(params["birth_cost"]) + float(params["child_endowment"]) + 0.05
+    if float(params["birth_threshold"]) < floor:
+        params["birth_threshold"] = float(round(min(1.45, floor), 4))
+    if float(params["birth_threshold"]) < float(params["birth_cost"]) + float(params["child_endowment"]) + 0.05:
+        params["child_endowment"] = float(round(float(params["birth_threshold"]) - float(params["birth_cost"]) - 0.05, 4))
+    return params
+
+
+def perturb(params: Mapping[str, object], rng: np.random.RandomState, scale: float = 0.2) -> Dict[str, object]:
+    out = dict(params)
+    for key, (low, high, kind) in SEARCH_SPACE.items():
+        if rng.rand() > 0.5:
+            continue
+        if kind == "choice":
+            options = list(low)
+            idx = options.index(out[key]) if out[key] in options else 0
+            out[key] = options[int(np.clip(idx + rng.choice([-1, 1]), 0, len(options) - 1))]
+        else:
+            value = float(out[key]) * float(np.exp(rng.uniform(-scale, scale)))
+            value = float(np.clip(value, low, high))
+            out[key] = int(round(value)) if kind == "int" else float(round(value, 4))
+    return repair(out)
+
+
+# ----------------------------------------------------------------------------- stages
+def jobs_for(configs: Mapping[str, Mapping[str, object]], policies: Sequence[str], seeds: Sequence[int],
+             horizon: int) -> List[Tuple]:
+    return [(cid, dict(p), pol, int(s), horizon) for cid, p in configs.items() for pol in policies for s in seeds]
+
+
+def params_table(configs: Mapping[str, Mapping[str, object]]) -> pd.DataFrame:
+    return pd.DataFrame([{"config_id": cid, **p, "params_json": json.dumps(p, sort_keys=True)}
+                         for cid, p in configs.items()])
+
+
+def stage_search(args, targets, out: Path) -> pd.DataFrame:
+    rng = np.random.RandomState(args.search_rng)
+    seeds = parse_seeds(args.search_seeds)
+    coarse = {f"c{i:03d}": p for i, p in enumerate(latin_hypercube(args.n_coarse, rng))}
+    runs = run_jobs(jobs_for(coarse, ["calibration", "random"], seeds, args.horizon), args.workers)
+    runs.to_csv(out / "coarse_runs.csv", index=False)
+    agg = rank(aggregate(runs, targets).merge(params_table(coarse), on="config_id"))
+    agg.to_csv(out / "coarse_configs.csv", index=False)
+
+    parents = agg.head(args.top_k)
+    refine = {}
+    for _, row in parents.iterrows():
+        base = json.loads(row.params_json)
+        refine[f"{row.config_id}"] = base
+        for j in range(args.n_refine_per):
+            refine[f"{row.config_id}_r{j:02d}"] = perturb(base, rng)
+    new = {k: v for k, v in refine.items() if k not in coarse}
+    runs_r = run_jobs(jobs_for(new, ["calibration", "random"], seeds, args.horizon), args.workers)
+    runs_r.to_csv(out / "refine_runs.csv", index=False)
+    all_runs = pd.concat([runs, runs_r], ignore_index=True)
+    agg_r = rank(aggregate(all_runs[all_runs.config_id.isin(list(refine))], targets)
+                 .merge(params_table(refine), on="config_id"))
+    agg_r.to_csv(out / "refine_configs.csv", index=False)
+    return agg_r
+
+
+def stage_heldout(args, targets, out: Path) -> pd.DataFrame:
+    refined = pd.read_csv(out / "refine_configs.csv")
+    top = refined.head(3)
+    configs = {row.config_id: json.loads(row.params_json) for _, row in top.iterrows()}
+    seeds = parse_seeds(args.heldout_seeds)
+    runs = run_jobs(jobs_for(configs, ["calibration", "random", "homeostatic"], seeds, args.horizon), args.workers)
+    runs.to_csv(out / "heldout_runs.csv", index=False)
+    agg = aggregate(runs, targets).merge(params_table(configs), on="config_id")
+    agg = rank(agg)
+    agg.to_csv(out / "heldout_configs.csv", index=False)
+    return agg
+
+
+def chosen_params(out: Path) -> Tuple[str, Dict[str, object]]:
+    agg = pd.read_csv(out / "heldout_configs.csv")
+    row = agg.iloc[0]
+    return str(row.config_id), json.loads(row.params_json)
+
+
+def stage_sensitivity(args, targets, out: Path) -> pd.DataFrame:
+    chosen_id, base = chosen_params(out)
+    seeds = parse_seeds(args.search_seeds)
+    configs = {"base": dict(base)}
+    for key in SENSITIVITY_KEYS:
+        for sign, factor in (("minus20", 0.8), ("plus20", 1.2)):
+            p = dict(base)
+            value = float(base[key]) * factor
+            if key == "max_population":
+                value = max(int(load_base_env()["num_agents"]), int(round(value)))  # >= founders
+            p[key] = int(round(value)) if key in INT_KEYS else float(round(value, 5))
+            configs[f"{key}_{sign}"] = p  # deliberately no repair(): report what breaks
+    runs = run_jobs(jobs_for(configs, ["calibration", "random"], seeds, args.horizon), args.workers)
+    runs.to_csv(out / "sensitivity_runs.csv", index=False)
+    agg = aggregate(runs, targets).merge(params_table(configs), on="config_id")
+    agg.insert(1, "chosen_config_id", chosen_id)
+    agg.to_csv(out / "sensitivity_configs.csv", index=False)
+    return agg
+
+
+# ----------------------------------------------------------------------------- outputs
+def timeseries_for_chosen(args, out: Path) -> None:
+    chosen_id, params = chosen_params(out)
+    env_config, episodes = build_env_config(params, args.horizon)
+    seeds = parse_seeds(args.heldout_seeds)
+    pop_rows, div_rows = [], []
+    fractions = np.linspace(0.05, 1.0, 20)
+    for policy in ("calibration", "random", "homeostatic"):
+        for seed in seeds:
+            log = simulate(env_config, episodes, policy, seed, horizon=args.horizon)
+            live = np.zeros(args.horizon)
+            live[: len(log["live_after"])] = log["live_after"]
+            for step in range(0, args.horizon, 10):
+                pop_rows.append({"policy": policy, "seed": seed, "step": step + 1, "live": live[step]})
+            for frac in fractions:
+                steps = int(round(frac * args.horizon))
+                div_rows.append({"policy": policy, "seed": seed, "step": steps,
+                                 "lineages_alive": lineages_alive_at(log["lineage"], steps)})
+    pd.DataFrame(pop_rows).to_csv(out / "chosen_population_timeseries.csv", index=False)
+    pd.DataFrame(div_rows).to_csv(out / "chosen_lineage_diversity.csv", index=False)
+    make_plots(out, int(env_config["max_population"]), chosen_id)
+
+
+def make_plots(out: Path, max_pop: int, chosen_id: str) -> None:
+    import matplotlib.pyplot as plt
+
+    colors = {"calibration": "#1f77b4", "random": "#d62728", "homeostatic": "#7f7f7f"}
+    pop = pd.read_csv(out / "chosen_population_timeseries.csv")
+    fig, ax = plt.subplots(figsize=(7, 4))
+    for policy, group in pop.groupby("policy"):
+        stats = group.groupby("step").live.quantile([0.25, 0.5, 0.75]).unstack()
+        ax.plot(stats.index, stats[0.5], label=f"{policy} (median)", color=colors[policy])
+        ax.fill_between(stats.index, stats[0.25], stats[0.75], alpha=0.2, color=colors[policy])
+    ax.axhline(max_pop, ls="--", color="k", lw=0.8, label="max_population")
+    ax.set_xlabel("global step")
+    ax.set_ylabel("live agents")
+    ax.set_title(f"Population over time, held-out seeds ({chosen_id}); band = IQR")
+    ax.legend(fontsize=8)
+    fig.tight_layout()
+    fig.savefig(out / "chosen_population_over_time.png", dpi=120)
+    plt.close(fig)
+
+    div = pd.read_csv(out / "chosen_lineage_diversity.csv")
+    fig, ax = plt.subplots(figsize=(7, 4))
+    for policy, group in div.groupby("policy"):
+        stats = group.groupby("step").lineages_alive.quantile([0.25, 0.5, 0.75]).unstack()
+        ax.plot(stats.index, stats[0.5], marker="o", ms=3, label=f"{policy} (median)", color=colors[policy])
+        ax.fill_between(stats.index, stats[0.25], stats[0.75], alpha=0.2, color=colors[policy])
+    ax.set_xlabel("global step")
+    ax.set_ylabel("founder lineages with a living member")
+    ax.set_title(f"Lineage diversity, held-out seeds ({chosen_id}); band = IQR")
+    ax.legend(fontsize=8)
+    fig.tight_layout()
+    fig.savefig(out / "chosen_lineage_diversity.png", dpi=120)
+    plt.close(fig)
+
+    fig, ax = plt.subplots(figsize=(7, 4))
+    for policy, group in pop.groupby("policy"):
+        alive = group.assign(alive=group.live > 0).groupby("step").alive.mean()
+        ax.step(alive.index, alive.values, where="post", label=policy, color=colors[policy])
+    ax.set_ylim(-0.02, 1.02)
+    ax.set_xlabel("global step")
+    ax.set_ylabel("fraction of seeds not extinct")
+    ax.set_title(f"Selection gap: survival by policy, held-out seeds ({chosen_id})")
+    ax.legend(fontsize=8)
+    fig.tight_layout()
+    fig.savefig(out / "chosen_selection_gap.png", dpi=120)
+    plt.close(fig)
+
+
+def write_calibrated_config(args, out: Path, path: Path) -> None:
+    chosen_id, params = chosen_params(out)
+    env_config, episodes = build_env_config(params, args.horizon)
+    config = {
+        "_comment": (
+            "Viability World II calibrated baseline (scripted calibration only; see docs/V2_CALIBRATION_MEMO.md). "
+            f"Chosen candidate {chosen_id} from analysis/calibrate_v2_ecology.py. Calibrated against "
+            "CalibrationPolicy, RandomPolicy and HomeostaticPolicy; LLM agents may need retuning."
+        ),
+        "seed": 0,
+        "output_dir": "runs/v2_1/calibrated_baseline",
+        "env": env_config,
+        "harness": {
+            "memory_length": 8,
+            "memory_inheritance": "copy_parent",
+            "genome": {"dim": 8, "init_scale": 1.0, "sigma": 0.05},
+            "render": {"include_rules": True},
+        },
+        "policy": {"name": "calibration", "kwargs": {}},
+        "run": {"episodes": episodes},
+        "calibration": {"horizon_steps": args.horizon, "candidate_id": chosen_id, "params": params},
+    }
+    path.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
+
+
+def main(argv: Optional[Sequence[str]] = None) -> None:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--stage", choices=["search", "heldout", "sensitivity", "outputs", "all"], default="all")
+    parser.add_argument("--search-seeds", default="0-9")
+    parser.add_argument("--heldout-seeds", default="1000-1019")
+    parser.add_argument("--horizon", type=int, default=2000, help="global steps per lineage run")
+    parser.add_argument("--n-coarse", type=int, default=120)
+    parser.add_argument("--top-k", type=int, default=5)
+    parser.add_argument("--n-refine-per", type=int, default=12)
+    parser.add_argument("--search-rng", type=int, default=0)
+    parser.add_argument("--workers", type=int, default=max(1, (os.cpu_count() or 1)))
+    parser.add_argument("--output-dir", default="analysis/calibration_v2")
+    parser.add_argument("--config-out", default="configs/v2_1_calibrated_baseline.yaml")
+    parser.add_argument("--targets-json", default=None, help="JSON object overriding DEFAULT_TARGETS")
+    args = parser.parse_args(argv)
+
+    targets = dict(DEFAULT_TARGETS)
+    if args.targets_json:
+        targets.update(json.loads(args.targets_json))
+    out = Path(args.output_dir)
+    if not out.is_absolute():
+        out = PROJECT_ROOT / out
+    out.mkdir(parents=True, exist_ok=True)
+    timings = {}
+    if (out / "timings.json").exists():
+        timings = json.loads((out / "timings.json").read_text())
+    stages = ["search", "heldout", "sensitivity", "outputs"] if args.stage == "all" else [args.stage]
+    for stage in stages:
+        start = time.time()
+        if stage == "search":
+            stage_search(args, targets, out)
+        elif stage == "heldout":
+            stage_heldout(args, targets, out)
+        elif stage == "sensitivity":
+            stage_sensitivity(args, targets, out)
+        elif stage == "outputs":
+            timeseries_for_chosen(args, out)
+            config_out = Path(args.config_out)
+            write_calibrated_config(args, out, config_out if config_out.is_absolute() else PROJECT_ROOT / config_out)
+        timings[stage] = {"wall_clock_seconds": round(time.time() - start, 1), "workers": args.workers}
+        print(f"[{stage}] {timings[stage]['wall_clock_seconds']} s", flush=True)
+    (out / "timings.json").write_text(json.dumps(timings, indent=1), encoding="utf-8")
+    (out / "run_args.json").write_text(json.dumps({**vars(args), "targets": targets}, indent=1), encoding="utf-8")
+
+
+if __name__ == "__main__":
+    main()
