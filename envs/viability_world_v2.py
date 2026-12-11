@@ -48,7 +48,9 @@ V2_DEFAULTS: Dict[str, object] = {
     "birth_cost": 0.1,
     "child_endowment": 0.4,
     "birth_cooldown": 20,
+    "child_initial_cooldown": None,  # None -> birth_cooldown
     "observe_kinship": False,
+    "consumption_normalizer": "founders",  # "founders" | "live" (ablation)
 }
 
 
@@ -107,6 +109,11 @@ class ViabilityWorldV2(ViabilityWorldMinimal):
         self.birth_cost = float(self.config["birth_cost"])
         self.child_endowment = float(self.config["child_endowment"])
         self.birth_cooldown = int(self.config["birth_cooldown"])
+        child_cd = self.config["child_initial_cooldown"]
+        self.child_initial_cooldown = self.birth_cooldown if child_cd is None else int(child_cd)
+        self.consumption_normalizer = str(self.config["consumption_normalizer"])
+        if self.consumption_normalizer not in {"founders", "live"}:
+            raise ValueError(f"Unsupported consumption_normalizer: {self.consumption_normalizer}")
         self.observe_kinship = bool(self.config["observe_kinship"])
 
         # Slots: every per-agent array in the base class is sized by ``num_agents``.
@@ -510,6 +517,7 @@ class ViabilityWorldV2(ViabilityWorldMinimal):
             "birth_cost": self.birth_cost,
             "child_endowment": self.child_endowment,
             "birth_cooldown": self.birth_cooldown,
+            "child_initial_cooldown": self.child_initial_cooldown,
             "message_mode": self.message_mode,
             "num_symbols": self.num_symbols,
             "message_cost": self.message_cost,
@@ -640,10 +648,14 @@ class ViabilityWorldV2(ViabilityWorldMinimal):
         return self.get_observations(), rewards, done, deepcopy(self.last_info)
 
     def _record_consumption(self, successful_forages: int, consumed_cells: Sequence[Tuple[int, int]]) -> None:
-        # Normalise by the founder count so the shared-regen calibration does not depend on
-        # spare slots. Identical to the base class when max_population == num_agents.
+        # "founders" (default): divide by the founder count so the shared-regen calibration does
+        # not depend on spare slots; identical to the base class when max_population == num_agents.
+        # "live" (ablation): divide by the number of agents alive when foraging resolves.
         slots = self.num_agents
-        self.num_agents = self.num_founders
+        if self.consumption_normalizer == "live":
+            self.num_agents = max(1, sum(1 for a in self.agents if a.occupied and a.alive))
+        else:
+            self.num_agents = self.num_founders
         try:
             super()._record_consumption(successful_forages=successful_forages, consumed_cells=consumed_cells)
         finally:
@@ -738,7 +750,7 @@ class ViabilityWorldV2(ViabilityWorldMinimal):
                 occupied=True,
                 parent_uid=int(agent.uid),
                 generation=int(agent.generation) + 1,
-                next_birth_step=self.global_step,
+                next_birth_step=self.global_step + self.child_initial_cooldown,
             )
             self.agents[slot] = child  # a fresh object: nothing of the previous occupant survives
             reserved.add(slot)
@@ -797,6 +809,10 @@ class ViabilityWorldV2(ViabilityWorldMinimal):
                 "symbol": int(msg["symbol"]),
                 "sender_position": tuple(msg["sender_position"]),
                 "recipient_uids": sorted(recipients),
+                # delivery is kept even if the sender died later in the same step
+                "sender_died_this_step": not any(
+                    a.occupied and a.alive and a.uid == msg["sender_uid"] for a in self.agents
+                ),
             }
             delivered.append(record)
             self.message_log.append(deepcopy(record))

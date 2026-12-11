@@ -19,7 +19,7 @@ GOLDEN_PROMPT = (
     '  F: if there is food on your cell, eat it and gain 0.33 energy. Eaten food grows back after a delay.\n'
     '  G: give up to 0.12 energy to the living agent next to you (north, east, south or west) with the lowest energy, paying an extra 0.01. If no living agent is next to you, you lose 0.0025 instead.\n'
     '  Z: do nothing.\n'
-    "  R: create an offspring in a free cell next to you. Needs energy of at least 1.2 and no successful reproduction in the last 20 steps. Costs 0.1 plus 0.4, which becomes the offspring's energy. Fails and costs 0.0025 if there is no free cell next to you, the population is full, or paying would leave you with 0 energy or less.\n"
+    "  R: create an offspring in a free cell next to you. Needs energy of at least 1.2 and no successful reproduction in the last 20 steps. Costs 0.1 plus 0.4, which becomes the offspring's energy. Fails and costs 0.0025 if there is no free cell next to you, the population is full, or paying would leave you with 0 energy or less. A new offspring cannot reproduce during its first 20 steps.\n"
     '  0-1: emit that symbol. Costs 0.005. Every other living agent within 2 steps (north/south plus east/west distance) sees it at your position on the next step. Symbols have no effect on the world.\n'
     '\n'
     'Map (north is up, you are @ at the center):\n'

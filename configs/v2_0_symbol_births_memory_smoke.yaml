@@ -32,7 +32,9 @@
     "birth_cost": 0.1,
     "child_endowment": 0.4,
     "birth_cooldown": 20,
-    "observe_kinship": false
+    "child_initial_cooldown": 20,
+    "observe_kinship": false,
+    "consumption_normalizer": "founders"
   },
   "harness": {
     "memory_length": 8,

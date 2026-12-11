@@ -38,6 +38,7 @@ STEPS_COLUMNS = [
 ]
 MESSAGES_COLUMNS = [
     "episode", "step", "global_step", "sender_uid", "symbol", "sender_row", "sender_col", "recipient_uids",
+    "sender_died_this_step",
 ]
 BIRTHS_COLUMNS = [
     "episode", "step", "global_step", "parent_uid", "child_uid", "slot", "child_row", "child_col",
@@ -235,6 +236,7 @@ class LineageRunner:
                 "sender_uid": m["sender_uid"], "symbol": m["symbol"],
                 "sender_row": m["sender_position"][0], "sender_col": m["sender_position"][1],
                 "recipient_uids": ";".join(str(u) for u in m["recipient_uids"]),
+                "sender_died_this_step": int(m["sender_died_this_step"]),
             }
             for m in env.message_log
         ]

@@ -46,6 +46,8 @@ Added info keys: `uids`, `uids_before`, `occupied`, `global_step`, `births`, `bi
 | `birth_cost` | 0.1 | Energy lost on a successful birth |
 | `child_endowment` | 0.4 | Energy transferred from parent to child |
 | `birth_cooldown` | 20 | Steps after a successful birth before the parent can reproduce again |
+| `child_initial_cooldown` | `birth_cooldown` | Steps after its own birth before a child can reproduce |
+| `consumption_normalizer` | `"founders"` | Divisor of the shared-regen consumption rate: `"founders"` (default) or `"live"` (ablation; see below) |
 | `observe_kinship` | `false` | Adds a kin channel. Off by default because kin recognition changes what the study measures |
 
 When births are enabled, `num_agents` in the config means the number of **founders**. Inside the env, `num_agents` is the number of slots (`max_population`). Every per-agent array (observations, rewards, masks, actions) is sized by slots.
@@ -96,11 +98,11 @@ Steps 1–4 and 7–8 are identical to Paper 1.
 - A live agent that chose `signal_k` at step t pays `message_cost` at step 6 of the step order.
 - At step 9 the message is delivered to every other live agent within `message_radius` (Manhattan distance) of the sender's post-move position. "Live" is judged after the death check, and the sender never hears itself.
 - **One-step delay.** The message appears in the observation returned by `step(t)`, which is the observation used to choose the action at t+1. It is never visible at decision step t, and it disappears after step t+1 unless the sender signals again.
-- **Dead agents.** A slot that was dead at the start of the step cannot send. A recipient that dies in step t does not receive. A sender that dies in the same step still delivers, because it was alive when it sent.
+- **Dead agents.** A slot that was dead at the start of the step cannot send. A recipient that dies in step t does not receive. A sender that dies in the same step still delivers, because it was alive when it sent; such messages carry `sender_died_this_step = true`.
 - **Episodes.** Messages in flight are dropped at an episode boundary (`start_next_episode`).
 - **Meaning.** Symbols have no built-in meaning and no effect on the world.
 - **Observation.** K binary channels over the (2r+1)² window. A 1 in channel k at a cell means "symbol k was heard from an agent at this cell". The cell is the sender's position at send time, relative to the recipient. Requiring `message_radius ≤ obs_radius` guarantees every delivered message lands inside the window, so the log and the channels always match.
-- **Log.** `env.message_log` holds one record per message with fields `episode, step, global_step, sender_uid, symbol, sender_position, recipient_uids`. `step` is the episode-local step at which the message was sent.
+- **Log.** `env.message_log` holds one record per message with fields `episode, step, global_step, sender_uid, symbol, sender_position, recipient_uids, sender_died_this_step`. `step` is the episode-local step at which the message was sent.
 
 ## Births and lineage
 
@@ -135,7 +137,7 @@ Steps 1–4 and 7–8 are identical to Paper 1.
 - **On success:**
   - The parent pays `birth_cost + child_endowment`.
   - `next_birth_step` is set to `global_step + birth_cooldown`.
-  - The child is created as a fresh object in the slot, so nothing of the previous occupant carries over. It spawns in a free adjacent cell chosen with `birth_rng`, has energy `child_endowment`, sits at generation parent + 1 and starts with no cooldown.
+  - The child is created as a fresh object in the slot, so nothing of the previous occupant carries over. It spawns in a free adjacent cell chosen with `birth_rng`, has energy `child_endowment`, sits at generation parent + 1, and cannot reproduce until `global_step ≥ birth step + child_initial_cooldown`.
   - The child does not act in its birth step.
   - The child pays no metabolic cost in its birth step, but it can receive messages delivered at the end of that step.
 - **Birth event.** The env emits `{episode, step, global_step, parent_uid, child_uid, slot, position, order}` in info `births` and `env.birth_log`. The env does not create genomes.
@@ -151,7 +153,12 @@ Steps 1–4 and 7–8 are identical to Paper 1.
 - `start_next_episode()` keeps the population, energies, positions, cooldowns, lineage and uids. It resets food (resampled from the env RNG), `step_count` and the consumption windows, clears corpses (dead slots become empty) and drops messages in flight.
 - `max_steps` remains the episode horizon.
 
-**Consumption normalisation.** The shared-regen consumption rate is divided by the **founder** count, not the slot count, so spare slots do not dilute it. As the population grows beyond the founder count, consumption pressure can therefore exceed the range Paper 1 was calibrated on. Shared-regen settings need recalibration for growing populations.
+**Consumption normalisation** (`consumption_normalizer`).
+
+- `"founders"` (default): the shared-regen consumption rate is divided by the **founder** count, not the slot count, so spare slots do not dilute it. As the population grows beyond the founder count, consumption pressure can therefore exceed the range Paper 1 was calibrated on. Shared-regen settings need recalibration for growing populations.
+- `"live"` (**ablation**): divide by the number of agents alive when foraging resolves (minimum 1). This keeps the rate per living agent, so pressure no longer scales with population size; it changes the shared-regen dynamics relative to Paper 1 and should be reported as an ablation, not as the default mechanism.
+
+Both settings equal Paper 1 when births are off and no agent has died; with deaths, only `"founders"` reproduces Paper 1 exactly.
 
 ## Observation layout
 
@@ -288,7 +295,7 @@ The run stops early if the population goes extinct.
 | File | Rows | Columns |
 |---|---|---|
 | `steps.csv` | One per agent alive at the start of a step | `episode, step, global_step, uid, slot, genome_id, action, action_label, action_name, legal_labels, energy_before, energy_after, reward, row_before, col_before, row_after, col_after, died, birth_failure_reason, heard` |
-| `messages.csv` | One per message | `episode, step, global_step, sender_uid, symbol, sender_row, sender_col, recipient_uids` (recipient uids joined with `;`) |
+| `messages.csv` | One per message | `episode, step, global_step, sender_uid, symbol, sender_row, sender_col, recipient_uids, sender_died_this_step` (recipient uids joined with `;`; flag is 0/1) |
 | `births.csv` | One per successful birth | `episode, step, global_step, parent_uid, child_uid, slot, child_row, child_col, parent_genome_id, child_genome_id` |
 | `lineage.csv` | One per uid ever created | `uid, parent_uid, generation, birth_step, birth_episode, death_step, death_episode, slot, genome_id` (empty field = none) |
 
@@ -311,3 +318,9 @@ The env and the runner are deterministic under a seed. `clone_state`/`restore_st
 - the message, birth and birth-failure logs
 
 `tests/test_v2_determinism.py` covers these.
+
+## Follow-ups
+
+- **V2 PettingZoo-style wrapper.** `envs/pettingzoo_viability.py` wraps only `ViabilityWorldMinimal`. A V2 wrapper is needed later for an RL baseline. It will have to handle a variable action space (`action_space_n` depends on features), slot reuse (agent names should follow `uid`, not slot), births adding agents mid-episode, and lineage runs spanning episodes. Not implemented yet.
+- **LoRA genome backend** (interface documented in `agents/genome.py`).
+- **`parent_note` memory inheritance** (currently raises `NotImplementedError`).

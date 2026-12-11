@@ -123,7 +123,7 @@ class TestMessages(unittest.TestCase):
         row = env.message_log[0]
         self.assertEqual(
             sorted(row), sorted(["episode", "step", "global_step", "sender_uid", "symbol",
-                                 "sender_position", "recipient_uids"]))
+                                 "sender_position", "recipient_uids", "sender_died_this_step"]))
 
     def test_message_obs_flag_excludes_channels(self):
         env = make_env(message_mode="symbol", num_symbols=4, message_obs=False)

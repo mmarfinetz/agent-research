@@ -147,7 +147,7 @@ class TestBirths(unittest.TestCase):
         self.assertEqual(info["births"][0]["slot"], 1)
         child = env.agents[1]
         self.assertEqual((child.uid, child.parent_uid, child.generation), (3, 0, 1))
-        self.assertEqual(child.next_birth_step, 0)
+        self.assertEqual(child.next_birth_step, 20)  # child_initial_cooldown defaults to birth_cooldown
         self.assertAlmostEqual(child.energy, 0.4)
         self.assertNotEqual(child.position, corpse_pos)
         self.assertEqual(env.lineage[1]["death_step"], 0)

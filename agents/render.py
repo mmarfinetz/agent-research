@@ -119,6 +119,11 @@ def _rule_lines(view: Dict[str, object]) -> List[str]:
             f"offspring's energy. Fails and costs {fmt(rules['share_idle_cost'])} if there is no free cell next to "
             "you, the population is full, or paying would leave you with "
             f"{fmt(rules['death_threshold'])} energy or less."
+            + (
+                f" A new offspring cannot reproduce during its first {int(rules['child_initial_cooldown'])} steps."
+                if int(rules["child_initial_cooldown"]) > 0
+                else ""
+            )
         )
     if rules["message_mode"] == "symbol":
         k = int(rules["num_symbols"])
