@@ -80,7 +80,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--model", default="Qwen/Qwen2.5-1.5B-Instruct")
     ap.add_argument("--n-prompts", type=int, default=8)
-    ap.add_argument("--lifecycle-steps", type=int, default=24)
+    ap.add_argument("--lifecycle-steps", type=int, default=30)
     ap.add_argument("--max-population", type=int, default=6)
     ap.add_argument("--skip-agreement", action="store_true")
     ap.add_argument("--lifecycle-actions", choices=["scripted", "llm"], default="scripted",
@@ -172,7 +172,8 @@ def main(argv=None):
         vl = make_vllm()
     # lifecycle: forced turnover on the real runner
     cfg = load_config(str(PROJECT_ROOT / "configs/v2_2_llm_lora_smoke.yaml"))
-    cfg["env"].update({"num_agents": 3, "max_population": args.max_population, "max_age": 8, "initial_energy": 1.4, "child_endowment": 0.6, "birth_cost": 0.05,
+    cfg["env"].update({"num_agents": 3, "max_population": args.max_population, "max_age": 12, "initial_energy": 0.85, "child_endowment": 0.6, "birth_cost": 0.05,
+                       "food_density": 0.8, "food_gain": 0.6,
                        "birth_threshold": 0.9, "birth_cooldown": 2, "child_initial_cooldown": 2, "max_steps": 400})
     llm = LLMLogitPolicy(scorer=vl, tokenizer=tok, label_token_ids=labels.token_ids, label_texts=labels.texts,
                          extra_token_ids=extra)
