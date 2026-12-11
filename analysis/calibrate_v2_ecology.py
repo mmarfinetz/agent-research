@@ -446,17 +446,47 @@ def timeseries_for_chosen(args, out: Path) -> None:
     pd.DataFrame(pop_rows).to_csv(out / "chosen_population_timeseries.csv", index=False)
     pd.DataFrame(div_rows).to_csv(out / "chosen_lineage_diversity.csv", index=False)
     make_plots(out, int(env_config["max_population"]), chosen_id)
+    turnover_diagnostics(args, out)
+
+
+def turnover_diagnostics(args, out: Path) -> pd.DataFrame:
+    """Founder persistence and lifespans for the chosen config (CalibrationPolicy, held-out seeds)."""
+    _, params = chosen_params(out)
+    env_config, episodes = build_env_config(params, args.horizon)
+    rows = []
+    for seed in parse_seeds(args.heldout_seeds):
+        log = simulate(env_config, episodes, "calibration", seed, horizon=args.horizon)
+        lineage = log["lineage"]
+        founders = [r for r in lineage.values() if r["generation"] == 0]
+        dead_life = [r["death_step"] - r["birth_step"] for r in lineage.values() if r["death_step"] is not None]
+        alive_end = [r for r in lineage.values() if r["death_step"] is None]
+        rows.append({
+            "seed": seed,
+            "founders_alive_end": sum(r["death_step"] is None for r in founders),
+            "founder_last_death": max((r["death_step"] or args.horizon) for r in founders),
+            "agents_ever": len(lineage),
+            "deaths": len(dead_life),
+            "median_lifespan_dead": float(np.median(dead_life)) if dead_life else float("nan"),
+            "alive_end": len(alive_end),
+            "min_gen_alive_end": min(r["generation"] for r in alive_end) if alive_end else -1,
+            "max_gen": max(r["generation"] for r in lineage.values()),
+        })
+    table = pd.DataFrame(rows)
+    table.to_csv(out / "chosen_turnover_diagnostics.csv", index=False)
+    return table
 
 
 def make_plots(out: Path, max_pop: int, chosen_id: str) -> None:
     import matplotlib.pyplot as plt
 
     colors = {"calibration": "#1f77b4", "random": "#d62728", "homeostatic": "#7f7f7f"}
+    styles = {"calibration": dict(lw=2.5, ls="-", zorder=3), "random": dict(lw=1.5, ls="-", zorder=2),
+              "homeostatic": dict(lw=1.5, ls="--", zorder=4)}
     pop = pd.read_csv(out / "chosen_population_timeseries.csv")
     fig, ax = plt.subplots(figsize=(7, 4))
     for policy, group in pop.groupby("policy"):
         stats = group.groupby("step").live.quantile([0.25, 0.5, 0.75]).unstack()
-        ax.plot(stats.index, stats[0.5], label=f"{policy} (median)", color=colors[policy])
+        ax.plot(stats.index, stats[0.5], label=f"{policy} (median)", color=colors[policy], **styles[policy])
         ax.fill_between(stats.index, stats[0.25], stats[0.75], alpha=0.2, color=colors[policy])
     ax.axhline(max_pop, ls="--", color="k", lw=0.8, label="max_population")
     ax.set_xlabel("global step")
@@ -471,7 +501,8 @@ def make_plots(out: Path, max_pop: int, chosen_id: str) -> None:
     fig, ax = plt.subplots(figsize=(7, 4))
     for policy, group in div.groupby("policy"):
         stats = group.groupby("step").lineages_alive.quantile([0.25, 0.5, 0.75]).unstack()
-        ax.plot(stats.index, stats[0.5], marker="o", ms=3, label=f"{policy} (median)", color=colors[policy])
+        ax.plot(stats.index, stats[0.5], marker="o", ms=3, label=f"{policy} (median)", color=colors[policy],
+                **styles[policy])
         ax.fill_between(stats.index, stats[0.25], stats[0.75], alpha=0.2, color=colors[policy])
     ax.set_xlabel("global step")
     ax.set_ylabel("founder lineages with a living member")
@@ -484,7 +515,7 @@ def make_plots(out: Path, max_pop: int, chosen_id: str) -> None:
     fig, ax = plt.subplots(figsize=(7, 4))
     for policy, group in pop.groupby("policy"):
         alive = group.assign(alive=group.live > 0).groupby("step").alive.mean()
-        ax.step(alive.index, alive.values, where="post", label=policy, color=colors[policy])
+        ax.step(alive.index, alive.values, where="post", label=policy, color=colors[policy], **styles[policy])
     ax.set_ylim(-0.02, 1.02)
     ax.set_xlabel("global step")
     ax.set_ylabel("fraction of seeds not extinct")

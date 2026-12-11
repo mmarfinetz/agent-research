@@ -17,6 +17,7 @@ This document describes mechanics only. It contains no experimental results.
 | `agents/policy.py` | `Policy`, `RandomPolicy`, `HomeostaticPolicy`, `LLMLogitPolicy` (optional deps) |
 | `agents/runner.py` | `LineageRunner`; CLI `python -m agents.runner --config ...` |
 | `configs/v2_0_symbol_births_memory_smoke.yaml` | Smoke config with all three features on |
+| `configs/v2_1_calibrated_baseline.yaml` | Calibrated baseline (scripted calibration; see `docs/V2_CALIBRATION_MEMO.md`) |
 
 The Paper 1 code path (`envs/viability_world.py`, `envs/pettingzoo_viability.py`, existing configs and tests) is unchanged. The only edit to an existing file is the additive export in `envs/__init__.py`.
 
@@ -258,6 +259,8 @@ Documented deviation: when no food is visible, the "most food after a move" fall
 | `forage_ceiling` | Wait threshold, replacing the setpoint |
 | `reproduce_when_legal` | Choose `reproduce` whenever it is legal |
 | `signal_prob` | Probability mass spread uniformly over legal signals |
+
+**`CalibrationPolicy`** is the named scripted reference for ecology calibration (`docs/V2_CALIBRATION_MEMO.md`). It is HomeostaticPolicy logic plus three fixed changes: it reproduces whenever legal, forages up to `max_energy`, and signals with fixed probability 0.02. Its parameters are part of the calibration protocol.
 
 **`LLMLogitPolicy(logits_fn, label_token_ids)`** scores the next-token logit of each action label and renormalises over legal actions with a softmax. It sees text only: `views` is ignored, and a test checks this.
 
