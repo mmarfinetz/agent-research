@@ -70,9 +70,12 @@ def main(argv=None):
     labels = select_label_tokens(tok, "N E S W F G Z R 0 1 2 3".split(), "auto_space")
     extra = tok.encode(" ", add_special_tokens=False)
     model_cfg = load_hf_config(args.model)
-    vl = VLLMScorer(args.model, labels.token_ids, extra, max_loras=max(8, args.max_population), max_lora_rank=8,
-                    max_model_len=4096, dtype="float32", tokenizer=tok, gpu_memory_utilization=0.9)
+    def make_vllm():
+        return VLLMScorer(args.model, labels.token_ids, extra, max_loras=max(8, args.max_population), max_lora_rank=8,
+                          max_model_len=4096, dtype="float32", tokenizer=tok, gpu_memory_utilization=0.9)
 
+    # The fp32 reference and the fp32 vLLM worker do not fit in memory together on a 16 GB machine
+    # (the worker was OOM-killed when both were loaded), so the reference is scored first and freed.
     if not args.skip_agreement:
         prompts = sample_prompts(str(PROJECT_ROOT / "configs/v2_1_calibrated_baseline.yaml"), args.n_prompts)
         ids = [tok.encode(build_chat_prompt(tok, p), add_special_tokens=False) for p, _ in prompts]
@@ -86,11 +89,6 @@ def main(argv=None):
         gids = f + kids
         live = {g: str(backend.materialize(g, reg.get(g))) for g in gids}
         names = [None] + [gids[i % len(gids)] for i in range(len(ids) - 1)]
-        vl.sync_adapters(live)
-        t0 = time.perf_counter()
-        v = vl.score(ids, names)
-        t_v = time.perf_counter() - t0
-        vl.sync_adapters({})
         ref = TransformersScorer(args.model, labels.token_ids, extra, device="cpu", dtype="float32", tokenizer=tok,
                                  max_batch=1)  # batch 1: measured faster than 4 on CPU (llm_cpu_checks results.json)
         ref.sync_adapters(live)
@@ -98,6 +96,15 @@ def main(argv=None):
         r = ref.score(ids, names)
         t_r = time.perf_counter() - t0
         del ref
+        import gc
+
+        gc.collect()
+        vl = make_vllm()
+        vl.sync_adapters(live)
+        t0 = time.perf_counter()
+        v = vl.score(ids, names)
+        t_v = time.perf_counter() - t0
+        vl.sync_adapters({})
         pv = scores_from_label_logprobs(v.label_logprobs, masks)
         pr = scores_from_label_logprobs(r.label_logprobs, masks)
         res["agreement"] = {
@@ -112,6 +119,8 @@ def main(argv=None):
         }
         print(json.dumps(res["agreement"], indent=1), flush=True)
 
+    if args.skip_agreement:
+        vl = make_vllm()
     # lifecycle: forced turnover on the real runner
     cfg = load_config(str(PROJECT_ROOT / "configs/v2_2_llm_lora_smoke.yaml"))
     cfg["env"].update({"num_agents": 3, "max_population": args.max_population, "max_age": 8, "initial_energy": 1.4,
