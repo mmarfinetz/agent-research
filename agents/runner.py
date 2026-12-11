@@ -1,0 +1,295 @@
+"""Lineage-run driver: ViabilityWorldV2 + genome registry + memory + policy.
+
+Usage::
+
+    python -m agents.runner --config configs/v2_0_symbol_births_memory_smoke.yaml
+
+Writes ``steps.csv``, ``messages.csv``, ``births.csv``, ``lineage.csv`` (schemas in
+``docs/SPEC_v2_messages_births_memory.md``) plus ``genomes.json`` and
+``run_summary.json`` (counts only) to ``output_dir``.
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import json
+import sys
+from copy import deepcopy
+from pathlib import Path
+from typing import Dict, List, Optional
+
+import numpy as np
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from agents.genome import GenomeRegistry, VectorGenomeBackend  # noqa: E402
+from agents.memory import MemoryBank  # noqa: E402
+from agents.policy import Policy, build_policy  # noqa: E402
+from agents.render import heard_strings, own_cell_has_food, render_prompt, summarize_view  # noqa: E402
+from envs.viability_world_v2 import ViabilityWorldV2  # noqa: E402
+
+STEPS_COLUMNS = [
+    "episode", "step", "global_step", "uid", "slot", "genome_id", "action", "action_label", "action_name",
+    "legal_labels", "energy_before", "energy_after", "reward", "row_before", "col_before", "row_after",
+    "col_after", "died", "birth_failure_reason", "heard",
+]
+MESSAGES_COLUMNS = [
+    "episode", "step", "global_step", "sender_uid", "symbol", "sender_row", "sender_col", "recipient_uids",
+]
+BIRTHS_COLUMNS = [
+    "episode", "step", "global_step", "parent_uid", "child_uid", "slot", "child_row", "child_col",
+    "parent_genome_id", "child_genome_id",
+]
+LINEAGE_COLUMNS = [
+    "uid", "parent_uid", "generation", "birth_step", "birth_episode", "death_step", "death_episode", "slot",
+    "genome_id",
+]
+
+
+def load_config(path: str) -> Dict[str, object]:
+    raw = Path(path).read_text(encoding="utf-8")
+    try:
+        return json.loads(raw)
+    except json.JSONDecodeError:
+        import yaml  # optional; configs in this repo are JSON-compatible YAML
+
+        return yaml.safe_load(raw)
+
+
+def _blank(value: object) -> object:
+    return "" if value is None else value
+
+
+class LineageRunner:
+    def __init__(self, config: Dict[str, object], policy: Optional[Policy] = None) -> None:
+        self.config = deepcopy(config)
+        self.seed = int(self.config.get("seed", 0))
+        self.env = ViabilityWorldV2(seed=self.seed, **self.config.get("env", {}))
+        harness = dict(self.config.get("harness", {}))
+        genome_cfg = dict(harness.get("genome", {}))
+        self.registry = GenomeRegistry(backend=VectorGenomeBackend(**genome_cfg))
+        self.memory = MemoryBank(
+            memory_length=int(harness.get("memory_length", 8)),
+            inheritance=str(harness.get("memory_inheritance", "none")),
+        )
+        self.render_config = dict(harness.get("render", {}))
+        if policy is None:
+            spec = dict(self.config.get("policy", {"name": "homeostatic"}))
+            if spec.get("name") == "llm_logit":
+                spec.setdefault("kwargs", {}).setdefault(
+                    "action_labels", [row["label"] for row in self.env.action_table]
+                )
+            policy = build_policy(spec)
+        self.policy = policy
+        self.action_rng = np.random.RandomState([self.seed, 1])
+        self.genome_rng = np.random.RandomState([self.seed, 2])
+        self.step_rows: List[Dict[str, object]] = []
+        self.extinct = False
+
+    # ------------------------------------------------------------- lifecycle
+    def start(self) -> None:
+        self.env.reset(seed=self.seed)
+        for slot in self.env.live_slots():
+            uid = self.env.uid_of_slot(slot)
+            self.env.set_genome_id(uid, self.registry.create_founder(self.genome_rng))
+            self.memory.add_founder(uid)
+
+    def step(self) -> bool:
+        """Advance one environment step. Returns ``done`` for the episode."""
+        env = self.env
+        live = env.live_slots()
+        if not live:
+            self.extinct = True
+            return True
+        views = [env.get_agent_view(slot) for slot in live]
+        prompts = [render_prompt(v, self.memory.entries(v["uid"]), self.render_config) for v in views]
+        masks = env.get_action_masks()[live]
+        probs = self.policy.action_probs(prompts, masks, views=views)
+        actions = np.full(env.num_agents, 6, dtype=int)
+        for i, slot in enumerate(live):
+            action = int(self.action_rng.choice(env.action_space_n, p=probs[i]))
+            if masks[i, action] <= 0:
+                raise RuntimeError(f"Policy chose illegal action {action} for slot {slot}")
+            actions[slot] = action
+        _, rewards, done, info = env.step(actions)
+
+        failures = {f["uid"]: f["reason"] for f in info["birth_failures"]}
+        for i, slot in enumerate(live):
+            view = views[i]
+            uid = view["uid"]
+            action = int(actions[slot])
+            label = env.action_labels[action]
+            self.memory.record(
+                uid,
+                {
+                    "episode": view["episode"],
+                    "step": view["step"],
+                    "view": summarize_view(view),
+                    "food_here": own_cell_has_food(view),
+                    "action": label,
+                    "energy_before": view["energy"],
+                    "energy_after": float(info["energies"][slot]),
+                    "heard": heard_strings(view),
+                },
+            )
+            pos_before, pos_after = info["positions_before"][slot], info["positions"][slot]
+            self.step_rows.append(
+                {
+                    "episode": info["episode_id"],
+                    "step": view["step"],
+                    "global_step": info["global_step"] - 1,
+                    "uid": uid,
+                    "slot": slot,
+                    "genome_id": env.lineage[uid]["genome_id"],
+                    "action": action,
+                    "action_label": label,
+                    "action_name": env.action_names[action],
+                    "legal_labels": "".join(
+                        env.action_labels[a] for a in range(env.action_space_n) if masks[i, a] > 0
+                    ),
+                    "energy_before": view["energy"],
+                    "energy_after": float(info["energies"][slot]),
+                    "reward": float(rewards[slot]),
+                    "row_before": pos_before[0],
+                    "col_before": pos_before[1],
+                    "row_after": pos_after[0],
+                    "col_after": pos_after[1],
+                    "died": int(info["died_this_step"][slot]),
+                    "birth_failure_reason": failures.get(uid, ""),
+                    "heard": " ".join(heard_strings(view)),
+                }
+            )
+        # Births are resolved after the parent's memory entry for this step is recorded.
+        for event in info["births"]:
+            parent_gid = env.lineage[event["parent_uid"]]["genome_id"]
+            child_gid = self.registry.create_child(parent_gid, self.genome_rng)
+            env.set_genome_id(event["child_uid"], child_gid)
+            self.memory.on_birth(event["parent_uid"], event["child_uid"])
+        return bool(done) or not env.live_slots()
+
+    def run(self, episodes: Optional[int] = None) -> Dict[str, object]:
+        episodes = int(episodes if episodes is not None else self.config.get("run", {}).get("episodes", 1))
+        self.start()
+        completed = 0
+        for episode in range(episodes):
+            if episode > 0:
+                if not self.env.live_slots():
+                    break
+                self.env.start_next_episode()
+            done = False
+            while not done:
+                done = self.step()
+            completed += 1
+            if not self.env.live_slots():
+                self.extinct = True
+                break
+        return self.summary(completed)
+
+    def summary(self, episodes_completed: int) -> Dict[str, object]:
+        env = self.env
+        return {
+            "seed": self.seed,
+            "episodes_completed": episodes_completed,
+            "global_steps": env.global_step,
+            "extinct": bool(self.extinct),
+            "agents_ever": len(env.lineage),
+            "births": len(env.birth_log),
+            "birth_failures": len(env.birth_failure_log),
+            "messages": len(env.message_log),
+            "alive_at_end": len(env.live_slots()),
+            "max_generation": max(int(r["generation"]) for r in env.lineage.values()) if env.lineage else 0,
+        }
+
+    # ---------------------------------------------------------- counterfactuals
+    def clone_state(self) -> Dict[str, object]:
+        return {
+            "env": self.env.clone_state(),
+            "memory": self.memory.to_dict(),
+            "registry": self.registry.to_dict(),
+            "action_rng": deepcopy(self.action_rng.get_state()),
+            "genome_rng": deepcopy(self.genome_rng.get_state()),
+            "step_rows": deepcopy(self.step_rows),
+            "extinct": self.extinct,
+        }
+
+    def restore_state(self, state: Dict[str, object]) -> None:
+        self.env.restore_state(state["env"])
+        self.memory = MemoryBank.from_dict(state["memory"])
+        self.registry.load_dict(state["registry"])
+        self.action_rng.set_state(state["action_rng"])
+        self.genome_rng.set_state(state["genome_rng"])
+        self.step_rows = deepcopy(state["step_rows"])
+        self.extinct = bool(state["extinct"])
+
+    # ------------------------------------------------------------------ output
+    def write_logs(self, output_dir: Path) -> Dict[str, Path]:
+        output_dir = Path(output_dir)
+        output_dir.mkdir(parents=True, exist_ok=True)
+        env = self.env
+        messages = [
+            {
+                "episode": m["episode"], "step": m["step"], "global_step": m["global_step"],
+                "sender_uid": m["sender_uid"], "symbol": m["symbol"],
+                "sender_row": m["sender_position"][0], "sender_col": m["sender_position"][1],
+                "recipient_uids": ";".join(str(u) for u in m["recipient_uids"]),
+            }
+            for m in env.message_log
+        ]
+        births = [
+            {
+                "episode": b["episode"], "step": b["step"], "global_step": b["global_step"],
+                "parent_uid": b["parent_uid"], "child_uid": b["child_uid"], "slot": b["slot"],
+                "child_row": b["position"][0], "child_col": b["position"][1],
+                "parent_genome_id": _blank(env.lineage[b["parent_uid"]]["genome_id"]),
+                "child_genome_id": _blank(env.lineage[b["child_uid"]]["genome_id"]),
+            }
+            for b in env.birth_log
+        ]
+        lineage = [
+            {key: _blank(record[key]) for key in LINEAGE_COLUMNS}
+            for _, record in sorted(env.lineage.items())
+        ]
+        paths = {}
+        for name, columns, rows in (
+            ("steps.csv", STEPS_COLUMNS, self.step_rows),
+            ("messages.csv", MESSAGES_COLUMNS, messages),
+            ("births.csv", BIRTHS_COLUMNS, births),
+            ("lineage.csv", LINEAGE_COLUMNS, lineage),
+        ):
+            path = output_dir / name
+            with path.open("w", newline="", encoding="utf-8") as handle:
+                writer = csv.DictWriter(handle, fieldnames=columns)
+                writer.writeheader()
+                for row in rows:
+                    writer.writerow(row)
+            paths[name] = path
+        (output_dir / "genomes.json").write_text(json.dumps(self.registry.to_dict(), indent=1), encoding="utf-8")
+        return paths
+
+
+def resolve_output_dir(value: Optional[str]) -> Path:
+    path = Path(value or "runs/v2/default")
+    return path if path.is_absolute() else PROJECT_ROOT / path
+
+
+def main(argv: Optional[List[str]] = None) -> Dict[str, object]:
+    parser = argparse.ArgumentParser(description="Run a Viability World II lineage run.")
+    parser.add_argument("--config", required=True)
+    parser.add_argument("--output-dir", default=None)
+    parser.add_argument("--episodes", type=int, default=None)
+    args = parser.parse_args(argv)
+    config = load_config(args.config)
+    runner = LineageRunner(config)
+    summary = runner.run(episodes=args.episodes)
+    output_dir = resolve_output_dir(args.output_dir or config.get("output_dir"))
+    runner.write_logs(output_dir)
+    (output_dir / "run_summary.json").write_text(json.dumps(summary, indent=1), encoding="utf-8")
+    print(json.dumps({"output_dir": str(output_dir), **summary}))
+    return summary
+
+
+if __name__ == "__main__":
+    main()
