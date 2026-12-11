@@ -47,6 +47,35 @@ from agents.runner import LineageRunner, load_config  # noqa: E402
 from llm_cpu_checks import sample_prompts  # noqa: E402
 
 
+class ScriptedActionsLLMScored:
+    """Lifecycle harness only: runs the LLM policy every step (so adapters are synced and scored exactly as in a
+    real run) but returns CalibrationPolicy's action distribution. The base model almost never reproduces, so
+    without this the lifecycle check sees no births (measured: 0 births in 9 steps)."""
+
+    uses_genomes = True
+    capture_hidden = False
+
+    def __init__(self, llm):
+        from agents.policy import CalibrationPolicy
+
+        self.llm = llm
+        self.scripted = CalibrationPolicy()
+        self.env = None
+        self.last_hidden = None
+
+    def attach_genome_source(self, materialize, release):
+        self.llm.attach_genome_source(materialize, release)
+
+    @property
+    def last_diagnostics(self):
+        return self.llm.last_diagnostics
+
+    def action_probs(self, prompts, masks, views=None, genome_ids=None):
+        self.llm.action_probs(prompts, masks, genome_ids=genome_ids)
+        views = [self.env.get_agent_view(slot) for slot in self.env.live_slots()]
+        return self.scripted.action_probs(prompts, masks, views=views)
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--model", default="Qwen/Qwen2.5-1.5B-Instruct")
@@ -54,6 +83,9 @@ def main(argv=None):
     ap.add_argument("--lifecycle-steps", type=int, default=24)
     ap.add_argument("--max-population", type=int, default=6)
     ap.add_argument("--skip-agreement", action="store_true")
+    ap.add_argument("--lifecycle-actions", choices=["scripted", "llm"], default="scripted",
+                    help="scripted: every step is scored by vLLM (adapter sync, cache) but actions come from "
+                         "CalibrationPolicy, so births and deaths happen; llm: actions from the LLM's probabilities")
     ap.add_argument("--reference-out", default=None, help=argparse.SUPPRESS)
     ap.add_argument("--out", default="analysis/llm_cpu_checks/vllm_cpu.json")
     args = ap.parse_args(argv)
@@ -140,14 +172,17 @@ def main(argv=None):
         vl = make_vllm()
     # lifecycle: forced turnover on the real runner
     cfg = load_config(str(PROJECT_ROOT / "configs/v2_2_llm_lora_smoke.yaml"))
-    cfg["env"].update({"num_agents": 3, "max_population": args.max_population, "max_age": 8, "initial_energy": 1.4,
+    cfg["env"].update({"num_agents": 3, "max_population": args.max_population, "max_age": 8, "initial_energy": 1.4, "child_endowment": 0.6, "birth_cost": 0.05,
                        "birth_threshold": 0.9, "birth_cooldown": 2, "child_initial_cooldown": 2, "max_steps": 400})
-    pol = LLMLogitPolicy(scorer=vl, tokenizer=tok, label_token_ids=labels.token_ids, label_texts=labels.texts,
+    llm = LLMLogitPolicy(scorer=vl, tokenizer=tok, label_token_ids=labels.token_ids, label_texts=labels.texts,
                          extra_token_ids=extra)
+    pol = llm if args.lifecycle_actions == "llm" else ScriptedActionsLLMScored(llm)
     checks = []
     cached = prompt_tokens = 0
     with tempfile.TemporaryDirectory() as tmp:
         runner = LineageRunner(cfg, policy=pol, output_dir=Path(tmp))
+        if pol is not llm:
+            pol.env = runner.env
         runner.start()
         a0, r0 = vl.adapters.added, vl.adapters.removed
         for _ in range(args.lifecycle_steps):
@@ -157,13 +192,13 @@ def main(argv=None):
             engine = vl.registered_engine_ids()
             checks.append({"eq_live": reg_now == live_before,
                            "in_engine": {vl.lora_int_id(g) for g in reg_now} <= engine, "n_engine": len(engine)})
-            cached += int(pol.last_score.cached_tokens.sum())
-            prompt_tokens += int(pol.last_score.prompt_tokens.sum())
+            cached += int(llm.last_score.cached_tokens.sum())
+            prompt_tokens += int(llm.last_score.prompt_tokens.sum())
             if done or not runner.env.live_slots():
                 break
         on_disk = sorted(p.name for p in (Path(tmp) / "adapters").iterdir())
         res["lifecycle"] = {
-            "steps": len(checks), "births": len(runner.env.birth_log),
+            "actions": args.lifecycle_actions, "steps": len(checks), "births": len(runner.env.birth_log),
             "deaths": sum(1 for rr in runner.env.lineage.values() if rr["death_step"] is not None),
             "adapters_added": vl.adapters.added - a0, "adapters_removed": vl.adapters.removed - r0,
             "registered_always_equals_live": all(c["eq_live"] for c in checks),
