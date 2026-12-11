@@ -1,15 +1,154 @@
 # Viability World II: LLM policy and LoRA genomes
 
 Code: `agents/genome_lora.py`, `agents/llm_policy.py`, `agents/policy.py` (`LLMLogitPolicy`),
-`agents/runner.py` (wiring), `analysis/llm_cpu_checks.py`, `analysis/bench_llm_policy.py`,
+`agents/runner.py` (wiring), `analysis/llm_cpu_checks.py`, `analysis/llm_vllm_cpu_check.py`,
+`analysis/llm_competence_probe.py`, `analysis/llm_bc_step_timing.py`, `analysis/bench_llm_policy.py`,
 `scripts/gpu_runbook.sh`, `scripts/summarize_llm_smoke.py`, `configs/v2_2_llm_lora_smoke.yaml`.
 Optional dependencies: `requirements-llm.txt`.
 
-**Verification status.** The machine this was built on has no GPU. The reference
-(`transformers`) backend, the genome backend, the runner wiring and hidden-state
-capture were run on CPU with the real Qwen2.5-1.5B-Instruct weights. Every GPU path
-(vLLM on CUDA, the GPU agreement and lifecycle tests, the benchmark table and the smoke
-run) is **unverified** until `scripts/gpu_runbook.sh` is run. Sections that need it say
-"pending GPU run". No GPU speed, memory or agreement figure appears in this document.
+**Verification status.** The machine this was built on has no GPU. Everything below marked *measured*
+was run on CPU, an Intel Xeon @ 2.10 GHz with 4 threads, AVX-512 and AMX-bf16, and 15.7 GB RAM, with the
+real Qwen2.5-1.5B-Instruct weights. Every GPU path is **unverified** until `scripts/gpu_runbook.sh` is run:
+vLLM on CUDA, the GPU agreement/lifecycle/smoke tests, the benchmark table, GPU timing of the probe and of
+BC training, and the smoke run. Those sections say "pending GPU run". No GPU speed, memory or agreement figure
+appears here.
 
-<!-- SECTIONS BELOW ARE FILLED IN FROM MEASURED RUNS -->
+## Versions (measured environments)
+
+| Environment | torch | transformers | peft | vllm | safetensors |
+|---|---|---|---|---|---|
+| reference (`llm_cpu_checks`, probe, BC timing) | 2.15.0+cpu | 5.27.1 | 0.22.0 | — | 0.8.0 |
+| vLLM CPU (`llm_vllm_cpu_check`) | 2.14.0+cpu | 5.25.1 | 0.22.0 | 0.35.0 (official CPU wheel) | — |
+
+`requirements-llm.txt` pins vllm 0.35.0, transformers 5.25.1 and peft 0.22.0 (the vLLM environment's set).
+
+## Design
+
+- **Policy.** `LLMLogitPolicy` sees only the rendered text prompt. It never reads views (tested). The
+  prompt is wrapped in the model's chat template, with the assistant turn opened by `Action:`. The policy is
+  the softmax over the label tokens' next-token log-probabilities, renormalised over legal actions, at
+  temperature 1. Label mass (total probability on the label tokens) is logged every step and never hidden.
+- **Labels (Qwen2.5 tokenizer, measured).** `" N"` 451, `" E"` 468, `" S"` 328, `" W"` 467, `" F"` 434,
+  `" G"` 479, `" Z"` 1863, `" R"` 431, `"0"`–`"3"` 15–18. The digits have no leading-space form as a single
+  token (`" 0"` = [220, 15]), so `label_mode=auto_space` uses the leading-space form where it is a single
+  token. The bare-space token 220 is logged as a diagnostic.
+- **Genomes.** Each genome is a LoRA adapter: rank 8, alpha 16, on q_proj and v_proj, 1,089,536 parameters
+  for Qwen2.5-1.5B. It is stored as a seed chain and rebuilt deterministically by replaying PCG64 draws.
+  Founder: A and B ~ N(0, founder_sigma²). Child: parent + N(0, mutation_sigma²). Adapters are written as
+  PEFT folders only while their genome is alive. Their keys and shapes match PEFT's own save exactly
+  (112 tensors).
+- **Backends.** `TransformersScorer` is the reference. It runs PEFT mixed-adapter batches via
+  `adapter_names`, with left padding and explicit position ids, and computes logits for the last position
+  only. `VLLMScorer` is the production backend: one engine with LoRA and prefix caching. Adapters are added
+  and removed through `llm_engine.add_lora`/`remove_lora` as genomes are born and die, with no engine restart.
+- **Log-prob method (vLLM 0.35, verified in the installed source and by agreement below).**
+  `SamplingParams(max_tokens=1, logprob_token_ids=<label + extra ids>)` with `logprobs_mode="raw_logprobs"`
+  returns `log_softmax(raw logits)` over the full vocabulary, at exactly the requested ids (up to 256 ids, not
+  limited by `max_logprobs`).
+- **Hidden-state capture.** Every captured layer is the last-token residual stream **before the final norm**
+  (`HIDDEN_CONVENTION = "pre_final_norm_residual"`; 0 = embeddings, l = output of decoder layer l). Measured:
+  Hugging Face's `hidden_states[-1]` is the final norm's *output*. `lm_head` applied to it reproduces the
+  logits exactly (max abs diff 0.0), and it differs from `norm(hidden_states[-2])` by up to 130.4, so the scorer
+  takes the final norm's *input* with a pre-hook for the last layer. Unit test: every captured layer equals the
+  pre-norm stream, and norm(captured last layer) = HF `hidden_states[-1]`. Each `.npz` file stores
+  `convention` per layer. Capture is in the reference backend only; vLLM does not expose it.
+
+## CPU measurements (Qwen2.5-1.5B-Instruct, measured)
+
+### Correctness
+
+| Check | Result |
+|---|---|
+| Adapter round trip (seed-chain replay vs weights PEFT loaded) | max abs err 0.0 |
+| Mixed-adapter batch vs one prompt at a time (fp32, 8 prompts) | max |Δ log-prob| 2.3e-5, max |Δ prob| 1.6e-6 |
+| **vLLM vs transformers** (fp32, CPU, 8 prompts, base + 5 adapters mixed) | max |Δ prob| **4.2e-6**, max |Δ label log-prob| 6.5e-5, max |Δ label mass| 1.5e-6; all finite |
+| Label mass, leading-space labels (base, 8 prompts) | mean 0.998, min 0.997 |
+| Label mass, no-space labels | mean 3.7e-7 (no-space labels are unusable) |
+| Last-position-only logits vs full logits (tiny model, padded batch) | max |Δ log-prob| 2.6e-7 |
+
+### vLLM adapter lifecycle on the real runner (CPU, fp32; `analysis/llm_cpu_checks/vllm_cpu_lifecycle.json`)
+
+Forced-turnover harness: 3 founders, max_age 12, extra food. Actions come from CalibrationPolicy so that
+births happen. With the base model's own actions there were 0 births in 9 steps. vLLM still scores every
+agent every step, so adapters are synced and used exactly as in a real run.
+
+| Steps | Births | Deaths | Adapters added | Adapters removed | Registry = live genomes every step | Max adapters in engine | After final release | Prefix-cache hit rate |
+|---|---|---|---|---|---|---|---|---|
+| 30 | 14 | 12 | 17 | 11 | yes (30/30) | 6 | 0 | 0.384 |
+
+The one death not yet released at the end occurred on the last step. Release happens on the next policy call.
+Wall clock 1,290 s.
+
+### Founder and mutation scale (8 prompts from a round-1 homeostatic run; TV = total variation of the policy)
+
+| founder_sigma | TV founder vs base | TV between founders | min label mass | adapter L2 norm |
+|---|---|---|---|---|
+| 0.005 | 0.007 | 0.013 | 0.997 | 5.2 |
+| 0.01 | 0.029 | 0.051 | 0.997 | 10.4 |
+| **0.02** | 0.114 | 0.192 | 0.996 | 20.9 |
+| 0.04 | 0.330 | 0.304 | 0.852 | 41.7 |
+
+| mutation_sigma (founder 0.02) | TV child vs parent | parent–child L2 distance (expected σ√n) |
+|---|---|---|
+| 0.001 | 0.005 | 1.0435 (1.0438) |
+| **0.002** | 0.010 | 2.0871 (2.0876) |
+| 0.005 | 0.026 | 5.2177 (5.2190) |
+
+Defaults: founder_sigma 0.02, the largest tested value that keeps label mass ≥ 0.996, and mutation_sigma
+0.002, about 5% of between-founder TV. Re-measured on the probe states below.
+
+### Speed and storage on this CPU (not a GPU figure)
+
+| Measurement | Value |
+|---|---|
+| Reference scorer, fp32, batch 1, ~826-token prompts (first CPU-check run) | 22.6 s / agent-step |
+| Reference scorer, fp32, batch 1 (vLLM-check reference subprocess, 8 prompts) | 6.7 s / agent-step |
+| Reference scorer, fp32, batches of 4 (first CPU-check run) | 79.5 s / agent-step |
+| vLLM CPU, fp32 (8 prompts incl. adapter load) | 9.2 s / agent-step |
+| Forward, ~1,090-token probe prompt, bf16 / fp32 (`bc_step_timing.json`) | 1.94 s / 6.47 s |
+| LoRA training step (fwd + bwd + AdamW, batch 1), bf16 / fp32 | 4.31 s / 15.85 s (2.2× / 2.5× forward) |
+| Hidden capture, 4 layers, float16, compressed | 11,624 bytes / agent-step |
+
+The two fp32 batch-1 figures (22.6 s and 6.7 s) differ by 3.4×. The cause is not established: other jobs
+shared the CPU at times, and the first run predates the last-position-only change. The batch-4 slowdown is
+also unexplained. At the fastest measured CPU rate, 1.94 s per agent-step in bf16, one c044_r08 run of 23,464.2 agent-steps
+(held-out mean) would take 12.6 CPU-hours. CPU is not a practical way to run lineages.
+
+## Competence probe (blocker check before any GPU run)
+
+<!-- PROBE -->
+
+## Behaviour-cloning warm start (design only; not run)
+
+<!-- BC -->
+
+## Benchmark table — pending GPU run
+
+`analysis/bench_llm_policy.py --backend both --pops 4,8,16` measures steps/s, s per agent-step, peak GPU
+memory, prefix-cache hit rate and label mass for both backends. That is the runbook's `bench` step. No GPU
+numbers exist yet.
+
+## GPU-hour estimate — inputs measured, throughput pending
+
+GPU-hours per lineage run = (live agent-steps per run) × (s per agent-step on the GPU) / 3600.
+- Live agent-steps per run (measured, CalibrationPolicy on c044_r08, held-out seeds 1000–1019, 2,000
+  steps): mean 23,464.2, max 27,845.
+- s per agent-step on the GPU: **not measured.** The bench writes `gpu_hours_per_run_at_mean_agent_steps`
+  and `_at_max_agent_steps` from its own measurement.
+- An LLM population need not match CalibrationPolicy's agent-steps. A population that starves early runs
+  fewer; one held at the cap of 20 runs up to 40,000.
+
+## Smoke run — pending GPU run
+
+`configs/v2_2_llm_lora_smoke.yaml`: c044_r08 ecology, LoRA genomes, `memory_first`, vLLM bf16,
+`max_loras` = `max_population` = 20, 5 episodes (1,000 steps). `scripts/summarize_llm_smoke.py` reports
+births, deaths, generations, label mass, entropy, adapter counts and wall clock. Given the probe below, expect
+founders to starve unless a warm start is used.
+
+## Limitations and unverified paths
+
+- Unverified: everything on CUDA, including vLLM bf16 agreement (GPU test tolerance 0.02 in probability against
+  a same-dtype reference), engine memory at `max_loras` 20, throughput, and the smoke run.
+- vLLM gives no hidden-state capture. Capture uses the reference backend.
+- CPU agreement was measured in fp32 only. bf16 agreement will be looser.
+- The base model's action distribution is measured on a small number of states (see the probe).
