@@ -116,7 +116,74 @@ also unexplained. At the fastest measured CPU rate, 1.94 s per agent-step in bf1
 
 ## Competence probe (blocker check before any GPU run)
 
-<!-- PROBE -->
+Code: `analysis/llm_competence_probe.py`; data and results in `analysis/llm_probe/`. All values measured on CPU.
+
+**States.**
+- 200 states from 5 CalibrationPolicy lineage runs of the smoke config: c044_r08 ecology, `memory_first`,
+  memory 8. Seeds 5000–5004, 10 episodes each, every live agent every 10th step, a pool of 11,287.
+- Stratified 25 per cell: energy bin [0,0.4), [0.4,0.8), [0.8,1.2), [1.2,1.5] × food on own cell yes/no. The
+  smallest pool cell had 515 states.
+- R is legal in only 7 of the 200, so 25 more reproduce-legal states were drawn from the same pool, which held
+  344 such states. P(reproduce | legal) below uses those 25.
+
+**Probabilities.** The policy's own: label log-probabilities, renormalised over legal actions, at temperature
+1, from `TransformersScorer`. Founders are drawn at founder_sigma 0.02 and children of founder 0 at
+mutation_sigma 0.002, genome seed 0. Prompts average 1,091 tokens (max 1,136).
+
+**Prompt check (item 2).** All 11,287 pooled prompts contain the forage rule ("F: if there is food on your
+cell, eat it and gain 0.5163 energy …") and the "Food on your cell:" line. In every one the line matches the
+true state. No rules gap was found, so the rules were not changed and no re-run was needed.
+
+| Model | P(F \| food on own cell) | P(F \| no food on own cell) | P(toward nearest food) ¹ | P(toward \| move) ¹ | P(R \| R legal) ² | Label mass mean (min) |
+|---|---|---|---|---|---|---|
+| *chance (uniform over legal actions)* | *0.096* | — | *0.152* | *0.394 (uniform over legal moves)* | *0.087* | — |
+| 1.5B base, bf16 | 0.004 | 0.008 | 0.390 | 0.397 | 0.016 | 0.9989 (0.9979) |
+| 1.5B base, fp32 | 0.004 | 0.007 | 0.391 | — | 0.010 ³ | 0.9990 |
+| 1.5B founder 0 / 1 / 2 | 0.009 / 0.012 / 0.003 | 0.014 / 0.023 / 0.005 | 0.388 / 0.366 / 0.387 | 0.399 / 0.379 / 0.391 | 0.036 / 0.038 / 0.016 | ≥ 0.9987 (≥ 0.9976) |
+| 1.5B child 0 / 1 of founder 0 | 0.009 / 0.010 | 0.014 / 0.016 | 0.386 / 0.384 | 0.397 / 0.397 | 0.038 / 0.042 | ≥ 0.9986 |
+| **3B base, bf16** | **0.662** | 0.182 | 0.154 | 0.361 | 0.092 | 0.99997 (0.9998) |
+| 3B founder 0 / 1 / 2 | 0.648 / 0.679 / 0.552 | 0.196 / 0.169 / 0.204 | 0.206 / 0.166 / 0.197 | 0.347 / 0.361 / 0.362 | 0.039 / 0.060 / 0.068 | ≥ 0.99995 |
+
+¹ States with no food on the own cell and at least one visible food cell (92 of 200). "Toward" counts legal
+moves that reduce the Manhattan distance to a nearest visible food cell. The move-conditional value is
+compared with uniform over legal moves.
+² On the 25 reproduce-legal states.
+³ fp32 was run on the 200-state set only, where R is legal in 7 states.
+
+Mean action probabilities over the 200 states, in the order N E S W F G Z R:
+- 1.5B base: 0.25, 0.24, 0.33, 0.16, 0.006, 0.006, 0.002, 0.0004. It almost always moves.
+- 3B base: 0.08, 0.04, 0.04, 0.14, 0.42, 0.17, 0.12, 0.002. It forages often, and spends 17% on share (G).
+
+By energy bin:
+- 1.5B base, P(F | food): 0.002, 0.003, 0.007, 0.005 (lowest to highest energy).
+- 3B base, P(F | food): 0.57, 0.68, 0.71, 0.69. The hungriest agents forage least.
+
+**TV on these 200 states (re-measured).**
+- 1.5B: founder vs base 0.076, between founders 0.108, child vs parent 0.023.
+- 3B, at the same sigma: founder vs base 0.220, between founders 0.266.
+- On the earlier 8 round-1 prompts, 1.5B gave 0.114, 0.192 and 0.010. The state set matters, and so does model
+  size: the same sigma moves 3B much further.
+- dtype: TV between bf16 and fp32 for the 1.5B base is 0.017 mean (0.041 max). The fp32 competence numbers
+  match bf16.
+
+**Speed (CPU, 4 threads, batch 1).**
+- 1.5B: 2.0 s/state in bf16, 6.9 s in fp32.
+- 3B: 3.4–3.7 s/state in bf16.
+
+**Reading (measured).**
+- 1.5B does not forage, does not reproduce and does not navigate.
+  - P(F | food) is 0.004 against 0.096 for uniform-random over legal actions, and lower than P(F | no food).
+  - P(toward | move) equals random movement (0.397 vs 0.394).
+  - Founder noise at σ 0.02 leaves all three unchanged.
+  - Founders would starve, as RandomPolicy does: 0.95 extinction on c044_r08 held-out seeds.
+- 3B forages on food two-thirds of the time.
+  - It also forages on empty cells (0.18) and shares (G) often.
+  - It does not move toward food better than random (0.36 vs 0.39).
+  - It reproduces at about chance (0.09 vs 0.087). Its founders are lower (0.04–0.07).
+  - Whether that is enough to survive in c044_r08 was not measured; that would need a lineage run.
+- Neither model is competent enough to be a credible founder population without help. The warm start below
+  addresses this.
+
 
 ## Behaviour-cloning warm start (design only; not run)
 
@@ -216,4 +283,6 @@ founders to starve unless a warm start is used.
   a same-dtype reference), engine memory at `max_loras` 20, throughput, and the smoke run.
 - vLLM gives no hidden-state capture. Capture uses the reference backend.
 - CPU agreement was measured in fp32 only. bf16 agreement will be looser.
-- The base model's action distribution is measured on a small number of states (see the probe).
+- The competence probe uses 200 + 25 states from CalibrationPolicy runs. LLM-driven states may differ:
+  an LLM population visits states CalibrationPolicy does not.
+- Founder sigma 0.02 was chosen on 1.5B. For 3B it gives about 3× the founder TV and would need its own sweep.
