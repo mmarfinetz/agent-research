@@ -332,6 +332,52 @@ class TestCommonsAndTrait(unittest.TestCase):
                          json.dumps(again["trait"]["ceilings"], sort_keys=True))
 
 
+class TestHeredityControls(unittest.TestCase):
+    def test_parent_and_random_inheritance(self):
+        env_config, episodes = build_env_config(PARAMS, 400)
+        par = simulate(env_config, episodes, "calibration", 5, horizon=400,
+                       trait={"founders": "half", "mutation_prob": 0.0, "inherit": "parent"})
+        pairs = par["trait"]["birth_pairs"]
+        self.assertEqual(len(pairs), par["births"])
+        self.assertTrue(pairs and all(a == b for a, b in pairs))
+        rnd = simulate(env_config, episodes, "calibration", 5, horizon=400,
+                       trait={"founders": "half", "inherit": "random"})
+        cfg = rnd["trait"]["cfg"]
+        rp = rnd["trait"]["birth_pairs"]
+        self.assertEqual(len(rp), rnd["births"])
+        self.assertTrue(all(b in (cfg["restrained"], cfg["greedy"]) for _, b in rp))
+        self.assertTrue(any(a != b for a, b in rp))
+        with self.assertRaises(ValueError):
+            simulate(env_config, episodes, "calibration", 5, horizon=50, trait={"inherit": "bogus"})
+
+
+class TestSurrogatePolicy(unittest.TestCase):
+    def test_probabilities_follow_spec(self):
+        from analysis.calibrate_v2_ecology import SurrogatePolicy
+
+        pol = SurrogatePolicy(0.66, 0.18, 0.17, 0.0)
+        mask = np.zeros((2, 12))
+        mask[:, [0, 1, 2, 3, 4, 5, 6, 8, 9, 10, 11]] = 1  # R illegal
+        food = [[False] * 5 for _ in range(5)]
+        fed = [row[:] for row in food]
+        fed[2][2] = True
+        views = [{"obs_radius": 2, "food": fed}, {"obs_radius": 2, "food": food}]
+        p0, p1 = pol.action_probs(["", ""], mask, views)
+        self.assertAlmostEqual(p0[4], 0.66)
+        self.assertAlmostEqual(p1[4], 0.18)
+        self.assertAlmostEqual(p0[5], 0.17)
+        np.testing.assert_allclose(p0[:4], (1 - 0.66 - 0.17) / 4)
+        np.testing.assert_allclose(p1[:4], (1 - 0.18 - 0.17) / 4)
+        self.assertEqual(p0[6] + p0[7] + p0[8:].sum(), 0.0)
+        self.assertAlmostEqual(p0.sum(), 1.0)
+        repro = SurrogatePolicy(0.66, 0.18, 0.17, 0.092)
+        mask[1, 7] = 1
+        q0, q1 = repro.action_probs(["", ""], mask, views)
+        self.assertEqual(q0[7], 0.0)  # illegal
+        self.assertAlmostEqual(q1[7], 0.092)
+        np.testing.assert_allclose(q1[:4], (1 - 0.18 - 0.17 - 0.092) / 4)
+
+
 class TestCalibrationDeterminism(unittest.TestCase):
     def test_run_job_is_deterministic(self):
         for policy in ("calibration", "random", "homeostatic"):

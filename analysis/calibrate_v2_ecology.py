@@ -134,6 +134,7 @@ def build_env_config(params: Mapping[str, object], horizon: int) -> Tuple[Dict[s
 MOVE_ACTION_IDS = (0, 1, 2, 3)
 SHARE_ACTION_ID = 5
 FORAGE_ACTION_ID = 4
+REPRODUCE_ACTION_ID = 7
 WAIT_ACTION_ID = 6
 # Graded-selection axes: name -> policy-name prefix (value appended). Level 0 is CalibrationPolicy on every axis.
 GRADED_AXES = {
@@ -157,6 +158,50 @@ def impairment_of(name: str) -> Tuple[Optional[str], float]:
     return None, 0.0
 
 
+class SurrogatePolicy:
+    """Stochastic scripted stand-in for an LLM policy, matched to competence-probe statistics.
+
+    Per agent-step: forage with ``p_forage_food`` if food is on the agent's cell, else ``p_forage_nofood``;
+    share with ``p_share``; reproduce with ``p_reproduce`` when reproduce is legal; the remaining
+    probability is spread uniformly over the legal moves N/E/S/W. Probabilities of illegal actions are
+    dropped and the row renormalised.
+    """
+
+    def __init__(self, p_forage_food: float, p_forage_nofood: float, p_share: float, p_reproduce: float = 0.0):
+        self.p_forage_food, self.p_forage_nofood = float(p_forage_food), float(p_forage_nofood)
+        self.p_share, self.p_reproduce = float(p_share), float(p_reproduce)
+
+    def action_probs(self, prompts, masks, views=None) -> np.ndarray:
+        masks = np.asarray(masks, dtype=np.float64)
+        probs = np.zeros_like(masks)
+        for i, view in enumerate(views):
+            r = int(view["obs_radius"])
+            row = probs[i]
+            row[FORAGE_ACTION_ID] = self.p_forage_food if view["food"][r][r] else self.p_forage_nofood
+            row[SHARE_ACTION_ID] = self.p_share
+            if masks[i, REPRODUCE_ACTION_ID] > 0:
+                row[REPRODUCE_ACTION_ID] = self.p_reproduce
+            row *= masks[i]
+            moves = [a for a in MOVE_ACTION_IDS if masks[i, a] > 0]
+            rest = max(0.0, 1.0 - row.sum())
+            if moves:
+                row[moves] += rest / len(moves)
+            total = row.sum()
+            if total <= 0:
+                row[:] = masks[i] / masks[i].sum()
+            else:
+                row /= total
+        return probs
+
+
+# Qwen2.5-3B-Instruct base, bf16, competence probe (docs/V2_LLM_POLICY.md): P(F | food) 0.662 -> 0.66,
+# P(F | no food) 0.182 -> 0.18, mean P(G) 0.168 -> 0.17, P(R | legal) 0.092 (25 reproduce-legal states).
+SURROGATES = {
+    "surrogate3b": dict(p_forage_food=0.66, p_forage_nofood=0.18, p_share=0.17, p_reproduce=0.0),
+    "surrogate3b_repro": dict(p_forage_food=0.66, p_forage_nofood=0.18, p_share=0.17, p_reproduce=0.092),
+}
+
+
 def make_policy(name: str):
     """``calibration``, ``homeostatic``, ``random``, ``calibration_eps<v>`` (uniform noise),
     ``calibration_epsmove<v>`` (noise over moves only), ``calibration_epsnoshare<v>`` (noise over all
@@ -173,6 +218,8 @@ def make_policy(name: str):
         return CalibrationPolicy()
     if name.startswith("calibration_ceil"):
         return CalibrationPolicy(forage_ceiling=float(name[len("calibration_ceil"):]))
+    if name in SURROGATES:
+        return SurrogatePolicy(**SURROGATES[name])
     if name == "calibration":
         return CalibrationPolicy()
     if name == "homeostatic":
@@ -253,6 +300,9 @@ TRAIT_DEFAULTS = {
     "invader_frac": 0.10,      # fraction of live agents converted (rounded, at least 1)
     "mutation_prob": 0.05,     # per birth: probability the child's ceiling moves by +/- mutation_step
     "mutation_step": 0.05,
+    "inherit": "parent",       # "parent" (child = parent's ceiling, then mutation) | "random" (negative control:
+                               # the child's ceiling is redrawn as restrained or greedy with probability 1/2 each,
+                               # independent of the parent; no mutation)
     "series_every": 50,
 }
 
@@ -280,6 +330,10 @@ def simulate(env_config: Mapping[str, object], episodes: int, policy_name: str, 
         tr["greedy"] = float(env.max_energy if tr["greedy"] is None else tr["greedy"])
         tr["midpoint"] = 0.5 * (tr["restrained"] + tr["greedy"])
         trait_rng = np.random.RandomState([seed, 5])
+        redraw_rng = np.random.RandomState([seed, 7])
+        if tr["inherit"] not in ("parent", "random"):
+            raise ValueError(f"trait inherit must be 'parent' or 'random', got {tr['inherit']!r}")
+        birth_pairs: List[Tuple[float, float]] = []
         assign_rng = np.random.RandomState([seed, 6])
         founders = sorted(int(u) for u, r in env.lineage.items() if int(r["generation"]) == 0)
         ceilings: Dict[int, float] = {}
@@ -373,11 +427,15 @@ def simulate(env_config: Mapping[str, object], episodes: int, policy_name: str, 
                     waste_by_uid[u] = waste_by_uid.get(u, 0.0) + wasted
             if tr is not None:
                 for event in info["births"]:
-                    c = ceilings[int(event["parent_uid"])]
-                    if trait_rng.rand() < float(tr["mutation_prob"]):
+                    parent_c = ceilings[int(event["parent_uid"])]
+                    c = parent_c
+                    if tr["inherit"] == "random":
+                        c = tr["greedy"] if redraw_rng.rand() < 0.5 else tr["restrained"]
+                    elif trait_rng.rand() < float(tr["mutation_prob"]):
                         c = c + float(tr["mutation_step"]) * (1 if trait_rng.rand() < 0.5 else -1)
                         c = float(np.clip(c, tr["restrained"], tr["greedy"]))
                     ceilings[int(event["child_uid"])] = round(c, 10)
+                    birth_pairs.append((float(parent_c), float(ceilings[int(event["child_uid"])])))
             consumed = food_before & ~env.food_active
             for x, y in zip(*np.nonzero(consumed)):
                 pid = int(env.food_patch_ids[x, y])
@@ -421,7 +479,7 @@ def simulate(env_config: Mapping[str, object], episodes: int, policy_name: str, 
         "num_founders": env.num_founders,
         "diag": diag,
         **({"trait": {"ceilings": ceilings, "series": trait_series, "converted": converted, "invaded_at": invaded_at,
-                      "waste_by_uid": waste_by_uid, "cfg": tr}} if tr is not None else {}),
+                      "waste_by_uid": waste_by_uid, "birth_pairs": birth_pairs, "cfg": tr}} if tr is not None else {}),
     }
 
 
@@ -1240,6 +1298,100 @@ def stage_commons(args, targets, out: Path) -> None:
         plt.close(fig)
 
 
+# ----------------------------------------------------------------------------- follow-ups
+def pearson_and_slope(pairs: Sequence[Tuple[float, float]]) -> Tuple[float, float]:
+    """Pearson r and least-squares slope of child on parent; NaN when either side has no variance."""
+    if len(pairs) < 2:
+        return float("nan"), float("nan")
+    a = np.array(pairs, dtype=float)
+    x, y = a[:, 0], a[:, 1]
+    if x.std() == 0 or y.std() == 0:
+        return float("nan"), float("nan")
+    return float(np.corrcoef(x, y)[0, 1]), float(np.polyfit(x, y, 1)[0])
+
+
+def heredity_job(job):
+    params, inherit, seed, horizon, trait_base = job
+    env_config, episodes = build_env_config(params, horizon)
+    log = simulate(env_config, episodes, "calibration", seed, horizon=horizon,
+                   trait=dict(trait_base, founders="half", invader=None, inherit=inherit))
+    pairs = log["trait"]["birth_pairs"]
+    r, slope = pearson_and_slope(pairs)
+    row = {"inherit": inherit, "seed": seed, "births": len(pairs), "r_parent_offspring": r, "slope": slope}
+    row.update(trait_metrics(log))
+    m = compute_metrics(log)
+    row.update({k: m[k] for k in ("extinct", "mean_live", "mean_completed_lifespan", "max_generation")})
+    return row, [{"inherit": inherit, "seed": seed, "parent": a, "child": b} for a, b in pairs]
+
+
+def stage_followups(args, targets, out: Path) -> None:
+    """(1) LLM surrogate vs RandomPolicy and CalibrationPolicy; (2) heredity positive/negative control;
+    (3) targets for CalibrationPolicy at forage ceiling 1.2. Held-out seeds; no ecology changes."""
+    chosen_id, params = chosen_params(out)
+    seeds = parse_seeds(args.heldout_seeds)
+    parts = set((args.followups or "surrogate,heredity,ceiling").split(","))
+    t = dict(DEFAULT_TARGETS, **targets)
+    if parts & {"surrogate", "ceiling"}:
+        policies = ["calibration", "random"]
+        if "surrogate" in parts:
+            policies += list(SURROGATES)
+        if "ceiling" in parts:
+            policies += ["calibration_ceil1.2", "homeostatic"]
+        runs = run_jobs([(chosen_id, dict(params), pol, int(sd), args.horizon) for pol in policies for sd in seeds],
+                        args.workers)
+        runs.to_csv(out / "followup_runs.csv", index=False)
+        summ = []
+        for pol, g in runs.groupby("policy", sort=False):
+            deaths = float(g.deaths.sum())
+            summ.append({"chosen_config_id": chosen_id, "policy": pol, "n_seeds": int(len(g)),
+                         "extinction_rate": float(g.extinct.mean()), "median_survival_steps": float(g.survival_steps.median()),
+                         "mean_survival_steps": float(g.survival_steps.mean()),
+                         "median_max_generation": float(g.max_generation.median()),
+                         "mean_live": float(g.mean_live.mean()), "mean_completed_lifespan": float(g.mean_completed_lifespan.mean()),
+                         "births_per_1000_steps": float(g.births_per_1000_steps.mean()),
+                         "starvation_share_of_deaths": float(g.starvation_deaths.sum() / deaths) if deaths else float("nan"),
+                         "food_wasted_per_run": float(g.food_energy_wasted.mean())})
+        pd.DataFrame(summ).to_csv(out / "followup_policy_summary.csv", index=False)
+        if "ceiling" in parts:
+            rows = []
+            for label, cal_policy in (("ceiling_1.5_default", "calibration"), ("ceiling_1.2", "calibration_ceil1.2")):
+                sub = runs[runs.policy.isin([cal_policy, "random", "homeostatic"])].copy()
+                sub.loc[sub.policy == cal_policy, "policy"] = "calibration"
+                sub["config_id"] = f"{chosen_id}_{label}"
+                rows.append(aggregate(sub, t))
+            pd.concat(rows).to_csv(out / "followup_ceiling_targets.csv", index=False)
+    if "heredity" in parts:
+        trait_base = {"mutation_prob": args.mutation_prob, "mutation_step": args.mutation_step}
+        jobs = [(dict(params), inh, int(sd), args.horizon, trait_base) for inh in ("parent", "random") for sd in seeds]
+        if args.workers <= 1:
+            res = [heredity_job(j) for j in jobs]
+        else:
+            with ProcessPoolExecutor(max_workers=args.workers) as pool:
+                res = list(pool.map(heredity_job, jobs, chunksize=1))
+        hr = pd.DataFrame([r for r, _ in res])
+        pairs = pd.DataFrame([x for _, xs in res for x in xs])
+        hr.to_csv(out / "heredity_runs.csv", index=False)
+        pairs.to_csv(out / "heredity_pairs.csv", index=False)
+        summ = []
+        for inh, g in hr.groupby("inherit", sort=False):
+            pp = pairs[pairs.inherit == inh]
+            r_pool, slope_pool = pearson_and_slope(list(zip(pp.parent, pp.child)))
+            ok = g.r_parent_offspring.dropna()
+            summ.append({"chosen_config_id": chosen_id, "inherit": inh, "n_seeds": int(len(g)),
+                         "births_total": int(len(pp)), "pooled_r": r_pool, "pooled_slope": slope_pool,
+                         "runs_with_defined_r": int(len(ok)),
+                         "median_run_r": float(ok.median()) if len(ok) else float("nan"),
+                         "min_run_r": float(ok.min()) if len(ok) else float("nan"),
+                         "max_run_r": float(ok.max()) if len(ok) else float("nan"),
+                         "frac_children_same_as_parent": float((pp.parent == pp.child).mean()),
+                         "runs_greedy_fixed": int((g.outcome == "greedy_fixed").sum()),
+                         "runs_restrained_fixed": int((g.outcome == "restrained_fixed").sum()),
+                         "runs_coexist": int((g.outcome == "coexist").sum()),
+                         "mean_greedy_frac_end": float(g.greedy_frac_end.mean()),
+                         "mutation_prob": args.mutation_prob, "mutation_step": args.mutation_step})
+        pd.DataFrame(summ).to_csv(out / "heredity_summary.csv", index=False)
+
+
 # ----------------------------------------------------------------------------- outputs
 def timeseries_for_chosen(args, out: Path) -> None:
     chosen_id, params = chosen_params(out)
@@ -1374,7 +1526,7 @@ def write_calibrated_config(args, out: Path, path: Path) -> None:
 
 def main(argv: Optional[Sequence[str]] = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--stage", choices=["search", "heldout", "sensitivity", "outputs", "graded", "commons", "all"],
+    parser.add_argument("--stage", choices=["search", "heldout", "sensitivity", "outputs", "graded", "commons", "followups", "all"],
                         default="all")
     parser.add_argument("--space", choices=["round1", "round2"], default="round1",
                         help="round2 adds num_agents (4-8), max_age (>= 3 * birth_cooldown) and caps 8-24")
@@ -1394,6 +1546,7 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     parser.add_argument("--space-json", default=None,
                         help='JSON overriding SEARCH_SPACE entries, e.g. {"max_population": [[14, 16, 20], null, "choice"]}')
     parser.add_argument("--tag", default="", help="prefix for search output files and config ids")
+    parser.add_argument("--followups", default=None, help="comma-separated subset of surrogate,heredity,ceiling")
     parser.add_argument("--ceilings", default=None, help="comma-separated forage ceilings for the commons sweep")
     parser.add_argument("--mutation-prob", type=float, default=TRAIT_DEFAULTS["mutation_prob"])
     parser.add_argument("--mutation-step", type=float, default=TRAIT_DEFAULTS["mutation_step"])
@@ -1433,6 +1586,8 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
             stage_graded(args, targets, out)
         elif stage == "commons":
             stage_commons(args, targets, out)
+        elif stage == "followups":
+            stage_followups(args, targets, out)
         elif stage == "outputs":
             timeseries_for_chosen(args, out)
             config_out = Path(args.config_out)
