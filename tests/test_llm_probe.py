@@ -33,5 +33,30 @@ class TestTowardMoves(unittest.TestCase):
         self.assertEqual([energy_bin(e) for e in (0.0, 0.39, 0.4, 0.8, 1.19, 1.2, 1.5)], [0, 0, 1, 2, 2, 3, 3])
 
 
+class TestBCSampling(unittest.TestCase):
+    def test_quota_successful_births_and_failed_attempts_dropped(self):
+        import numpy as np
+
+        from analysis.llm_bc_data import category, sample
+
+        pool = []
+        for c in (0.8, 1.5):
+            for i in range(200):
+                pool.append({"ceiling": c, "energy_bin": i % 4, "food_own": bool(i % 2), "action": 7 if i % 3 == 0 else 4,
+                             "birth_succeeded": i % 30 == 0, "regular": i % 3 != 0 or i % 6 == 0})
+        idx = sample(pool, 100, 0.10, np.random.RandomState(0), "drop")
+        chosen = [pool[i] for i in idx]
+        self.assertEqual(len(chosen), 100)
+        self.assertFalse(any(e["action"] == 7 and not e["birth_succeeded"] for e in chosen))
+        self.assertGreaterEqual(sum(e["birth_succeeded"] for e in chosen), 10)  # quota; regular draws add more
+        keep = [pool[i] for i in sample(pool, 100, 0.10, np.random.RandomState(0), "keep")]
+        self.assertTrue(any(e["action"] == 7 and not e["birth_succeeded"] for e in keep))
+        self.assertEqual(sample(pool, 100, 0.10, np.random.RandomState(0), "drop"), idx)
+        self.assertEqual(category(1, [1], False), "move_toward_food")
+        self.assertEqual(category(4, [], True), "forage_on_food")
+        self.assertEqual(category(4, [], False), "forage_no_food")
+        self.assertEqual(category(9, [], False), "signal")
+
+
 if __name__ == "__main__":
     unittest.main()

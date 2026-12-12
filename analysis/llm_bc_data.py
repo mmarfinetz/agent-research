@@ -13,7 +13,8 @@ Sampling (deterministic under ``--sample-seed``):
   every-k-th-step pool (cells short of examples give their remainder to the others); reproduce actions in
   that draw come on top of the quota.
 CalibrationPolicy attempts reproduce whenever it is legal, including attempts that fail (no free cell or a
-full population); each example records ``birth_succeeded``.
+full population); each example records ``birth_succeeded``. By default (``--failed-reproduce drop``) failed
+attempts are left out of the stratified fill; they were 55% of the regular pool at the default settings.
 
 Writes ``<out>/train.jsonl``, ``<out>/val.jsonl`` (one example per line: prompt, mask, action, label,
 features) and ``<out>/manifest.json`` (counts by action category, ceiling, energy bin; file SHA-256),
@@ -102,7 +103,7 @@ def collect(job):
     return out, agent_steps
 
 
-def sample(pool, n, reproduce_frac, rng):
+def sample(pool, n, reproduce_frac, rng, failed_reproduce="drop"):
     """Reproduce examples first (spread over ceilings), then even over ceiling x energy bin x food cells."""
     idx_r = [i for i, e in enumerate(pool) if e["action"] == 7 and e["birth_succeeded"]]
     want_r = min(len(idx_r), int(round(reproduce_frac * n)))
@@ -113,7 +114,8 @@ def sample(pool, n, reproduce_frac, rng):
     cells = {}
     for i, e in enumerate(pool):
         # Fill only from the regular (every-k-th-step) pool so the extra reproduce examples are not over-drawn.
-        if i not in chosen and e["regular"]:
+        if i not in chosen and e["regular"] and not (failed_reproduce == "drop" and e["action"] == 7
+                                                      and not e["birth_succeeded"]):
             cells.setdefault((e["ceiling"], e["energy_bin"], e["food_own"]), []).append(i)
     chosen |= set(_even_take(cells, n - len(chosen), rng))
     return sorted(chosen)
@@ -166,6 +168,11 @@ def main(argv=None):
     ap.add_argument("--n-val", type=int, default=2000)
     ap.add_argument("--reproduce-frac", type=float, default=0.10)
     ap.add_argument("--sample-seed", type=int, default=0)
+    ap.add_argument("--failed-reproduce", choices=["drop", "keep"], default="drop",
+                    help="drop (default): failed reproduce attempts are excluded from the stratified fill. Measured on "
+                         "the default data: they were 81,322 of the ~149,000 regular pooled agent-steps (CalibrationPolicy "
+                         "attempts R whenever legal; at a full population the attempt fails and no cooldown starts) and "
+                         "would have made R 37%% of the labels")
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--manifest-copy", default="analysis/llm_bc/manifest.json")
     args = ap.parse_args(argv)
@@ -176,6 +183,7 @@ def main(argv=None):
         out = PROJECT_ROOT / out
     out.mkdir(parents=True, exist_ok=True)
     manifest = {"config": args.config, "ceilings": ceilings, "episodes": args.episodes, "every": args.every,
+                "failed_reproduce": args.failed_reproduce,
                 "reproduce_frac": args.reproduce_frac, "sample_seed": args.sample_seed, "energy_bins": ENERGY_BINS,
                 "labels": LABELS, "splits": {}}
     for split, seed0, per, n in (("train", args.train_seed0, args.runs_per_ceiling, args.n_train),
@@ -186,7 +194,7 @@ def main(argv=None):
             results = list(pool.map(collect, jobs, chunksize=1))
         pooled = [e for exs, _ in results for e in exs]
         rng = np.random.RandomState(args.sample_seed + (0 if split == "train" else 1))
-        chosen = [pooled[i] for i in sample(pooled, n, args.reproduce_frac, rng)]
+        chosen = [pooled[i] for i in sample(pooled, n, args.reproduce_frac, rng, args.failed_reproduce)]
         order = rng.permutation(len(chosen))
         path = out / f"{split}.jsonl"
         with path.open("w", encoding="utf-8") as fh:

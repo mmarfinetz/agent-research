@@ -180,29 +180,58 @@ By energy bin:
   - It also forages on empty cells (0.18) and shares (G) often.
   - It does not move toward food better than random (0.36 vs 0.39).
   - It reproduces at about chance (0.09 vs 0.087). Its founders are lower (0.04–0.07).
-  - Whether that is enough to survive in c044_r08 was not measured; that would need a lineage run.
+  - A scripted surrogate matched to these numbers was run on c044_r08: P(F) 0.66 on food and 0.18 off,
+    P(G) 0.17, the rest random moves (see V2_CALIBRATION_MEMO.md, "Follow-ups").
+    - With reproduce = 0 it went extinct in 20/20 runs at step 262, the age limit.
+    - With the measured P(R | legal) = 0.092 it survived in 20/20 runs (median 15 generations, mean live
+      19.4).
+    - The 3B model itself was not run in a lineage.
 - Neither model is competent enough to be a credible founder population without help. The warm start below
   addresses this.
 
 
-## Behaviour-cloning warm start (design only; not run)
+## Behaviour-cloning warm start (prepared; training not run)
 
 Goal: founders that forage, move toward food and reproduce from generation 0, with heritable variation
-around that competence. Not implemented and not run.
+around that competence. Model: Qwen2.5-1.5B-Instruct. Data are generated and checked. Training, probing
+and the lineage run are GPU runbook steps and have **not** been run.
 
-**Data.**
-- CalibrationPolicy lineage runs on c044_r08, using the smoke config's renderer: `memory_first`, memory 8,
-  rules on.
-- Eight forage ceilings, 0.8, 0.9, …, 1.5. Five runs per ceiling, 2,000 steps each.
-- Seeds disjoint from search (0–9), held-out (1000–1019) and probe (5000–5004), e.g. 7000–7039. A further
-  1–2 seeds per ceiling for validation.
-- Each live agent-step yields (prompt, scripted action label).
+| Piece | File | Status |
+|---|---|---|
+| Data generation | `analysis/llm_bc_data.py` → `runs/bc_data/{train,val}.jsonl`; manifest committed as `analysis/llm_bc/manifest.json` | **run on CPU** (423.9 s); deterministic (two small repeated runs gave identical bytes) |
+| Training | `analysis/llm_bc_train.py` → `runs/llm_gpu/bc_adapter/` + `bc_metrics.json` | code-path unit test only (tiny random model, 2 steps); refuses CPU without `--allow-cpu` |
+| Founders = BC + noise | `LoRAGenomeBackend(founder_base=…)` (`harness.genome.founder_base`) | implemented and tested: founder = BC + seed-chain noise; σ = 0 gives exactly BC; SHA-256 in each founder payload; rank, alpha, keys or shape mismatch raises |
+| Probe of BC adapter and founders | `analysis/llm_competence_probe.py --founder-base` (scores `base`, `bc`, founders, children; TV vs BC) | pending GPU run |
+| founder_sigma re-sweep | runbook `bc_sigma`: σ ∈ {0.005, 0.01, 0.02, 0.04}, 3 founders + 2 children each | pending GPU run |
+| Short lineage run | `configs/v2_2_llm_lora_bc_smoke.yaml` (2 episodes = 400 steps); runbook `bc_lineage` sets `BC_FOUNDER_SIGMA` | pending GPU run; config checked on CPU with a fake adapter and a scripted policy (founders built from the adapter; births occur) |
+
+Runbook order: `bc_data → bc_train → bc_probe → bc_sigma → choose BC_FOUNDER_SIGMA → bc_lineage → bc_summary`.
+
+**Data (measured, `analysis/llm_bc/manifest.json`).**
+- CalibrationPolicy lineage runs of the smoke config: c044_r08 ecology, `memory_first`, memory 8, rules
+  on.
+- Ceilings 0.8, 0.9, …, 1.5, 10 episodes (2,000 steps) per run.
+- Train: 5 runs per ceiling, seeds 7000 + 100·i + k (40 runs, 1,497,979 agent-steps simulated).
+- Val: 2 runs per ceiling, seeds 7500 + 100·i + k (16 runs, 599,801 agent-steps).
+- These seeds are disjoint from search (0–9), held-out (1000–1019) and probe (5000–5004) seeds. The
+  competence probe's states are therefore held out from BC training.
+- Each prompt is rendered exactly as the runner renders it, and the label is the action the runner took.
 
 **Sampling.**
-- About 20,000 training and 2,000 validation examples.
-- Stratified by ceiling × energy bin × food on own cell.
-- R-legal states oversampled to about 10%. They are 344 of 11,287 pooled probe states, about 3%.
-- Illegal actions are never targets. The 2% signal actions are kept as-is.
+- 2,000 successful reproduce actions first (10%; ones followed by a birth), spread evenly over ceilings.
+- Then an even stratified draw over ceiling × energy bin × food on own cell, from the every-10th-step pool.
+- **Failed reproduce attempts are dropped (`--failed-reproduce drop`, the default).** CalibrationPolicy
+  attempts R whenever it is legal. At a full population the attempt fails and no cooldown starts. Measured:
+  failed attempts were 81,322 of the regular pooled agent-steps (55%), and with them kept R made up 37% of the
+  training labels (7,441 of 20,000, only 2,044 followed by a birth). `--failed-reproduce keep` restores them.
+
+| Split | Examples | Forage on food | Move toward food | Wait | Reproduce (birth followed) | Signal | Move elsewhere | Food on own cell | File |
+|---|---|---|---|---|---|---|---|---|---|
+| train | 20,000 | 5,759 (28.8%) | 5,856 (29.3%) | 4,816 (24.1%) | 2,117 (10.6%) | 813 (4.1%) | 639 (3.2%) | 9,391 | 67.2 MB |
+| val | 2,000 | 615 | 541 | 478 | 216 | 89 | 61 | 992 | 6.7 MB |
+
+By ceiling, train has 2,197–2,634 examples per ceiling. By energy bin (low to high): 4,176, 4,514, 5,466,
+5,844. Wait comes from ceilings below the agent's energy. It is the graded restraint described below.
 
 **Target and loss.**
 - Cross-entropy on the scripted action's label token, over the full vocabulary, at the position after
@@ -220,18 +249,20 @@ around that competence. Not implemented and not run.
 - AdamW, lr 1e-4, 1 epoch, effective batch 16 by gradient accumulation, bf16.
 - One shared adapter, trained once.
 
-**Founders = BC adapter + noise.**
-- Code change needed: `LoRAGenomeBackend(founder_base=<adapter dir>)` loads the BC tensors. Founder
-  A and B = BC + N(0, founder_sigma²) from the seed chain.
-- The payload records the BC adapter's SHA-256, and replay adds the base. Children are unchanged
+**Founders = BC adapter + noise (implemented).**
+- `LoRAGenomeBackend(founder_base=<adapter dir>)` loads the BC tensors. Founder A and B = BC +
+  N(0, founder_sigma²) from the seed chain.
+- The payload records the BC adapter's SHA-256 and the distance to it. Children are unchanged
   (parent + N(0, mutation_sigma²)).
+- `analysis/llm_bc_train.py` saves the adapter in float32 and checks that it loads as a founder base.
 - founder_sigma must be re-swept around the BC adapter. Noise on a trained, non-zero adapter need not give
   the TV that 0.02 gives around the base model.
 
 **Acceptance checks before any lineage run.**
 - The competence probe on held-out states, from seeds disjoint from training:
-  - P(forage | food on own cell) close to CalibrationPolicy's (≈ 0.98: it forages on food unless it signals
-    or reproduces).
+  - P(forage | food on own cell) close to the rate in the BC labels. In the validation set, 615 of the 992
+    examples with food on the agent's cell are forage (0.62). The mix of ceilings makes the rest mostly
+    wait, so ≈ 0.98, CalibrationPolicy's rate at ceiling 1.5, is not the target. Also compare by energy bin.
   - P(toward food | move) above the uniform-move baseline.
   - P(reproduce | legal) well above chance.
   - Label mass ≥ 0.99.
@@ -246,7 +277,7 @@ scripted prior, not the model's own competence. That should be stated in any pap
 
 | Item | Basis | Cost |
 |---|---|---|
-| Data generation (40 runs) | states stage measured at 35.6 s for 5 runs, rendering every 10th step | minutes on CPU (not measured at 40 runs, every step) |
+| Data generation (56 runs, prompts rendered every agent-step) | measured | 423.9 s on 4 CPU workers |
 | Training, CPU bf16, 20,000 examples, 1 epoch | 4.31 s / example measured (batch 1, ~1,090 tokens) | 86,200 s ≈ **23.9 CPU-hours** (4 threads) |
 | Training, CPU fp32 | 15.85 s / example measured | ≈ 88 CPU-hours |
 | Validation forward, 2,000 examples, bf16 | 1.94 s / example measured | ≈ 1.1 CPU-hours |
