@@ -13,6 +13,11 @@ vLLM on CUDA, the GPU agreement/lifecycle/smoke tests, the benchmark table, GPU 
 BC training, and the smoke run. Those sections say "pending GPU run". No GPU speed, memory or agreement figure
 appears here.
 
+**Hardware change.** All CPU timings in this document were measured on the first VM: Xeon @ 2.10 GHz with
+AMX-bf16. This session's VM was later replaced by a Xeon @ 2.80 GHz with AVX-512 but no AMX and no
+AVX-512-bf16. On it, bf16 scoring of the 1.5B model took 26–29 s per state (8-state code-path check with
+`--founder-base`), against 2.0 s on the first VM. Timings are machine-specific. Neither machine is a GPU.
+
 ## Versions (measured environments)
 
 | Environment | torch | transformers | peft | vllm | safetensors |
