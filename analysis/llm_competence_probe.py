@@ -214,13 +214,28 @@ def stage_score(args) -> None:
                                 lora_rank=8, max_batch=1)
     model_cfg = load_hf_config(args.model)
     backend = LoRAGenomeBackend(args.model, model_config=model_cfg, founder_sigma=args.founder_sigma,
-                                mutation_sigma=args.mutation_sigma, adapter_dir=tempfile.mkdtemp())
+                                mutation_sigma=args.mutation_sigma, adapter_dir=tempfile.mkdtemp(),
+                                founder_base=args.founder_base)
     reg = GenomeRegistry(backend)
     rng = np.random.RandomState(args.genome_seed)
     founders = [reg.create_founder(rng) for _ in range(args.n_founders)]
     children = [reg.create_child(founders[0], rng) for _ in range(args.n_children)] if founders else []
-    models = [("base", None)] + [(f"founder_{i}", g) for i, g in enumerate(founders)] + \
-             [(f"child_{i}_of_founder_0", g) for i, g in enumerate(children)]
+    paths = {}
+    models = [("base", None)]
+    if args.founder_base:
+        # The warm-start adapter itself (founder_sigma 0 around it), scored as its own model "bc".
+        bc_backend = LoRAGenomeBackend(args.model, model_config=model_cfg, founder_sigma=0.0,
+                                       adapter_dir=tempfile.mkdtemp(), founder_base=args.founder_base)
+        bc_reg = GenomeRegistry(bc_backend)
+        bc_gid = bc_reg.create_founder(np.random.RandomState(0))
+        paths["bc"] = lambda: str(bc_backend.materialize("bc", bc_reg.get(bc_gid)))
+        models.append(("bc", "bc"))
+    for i, g in enumerate(founders):
+        paths[g] = (lambda g=g: str(backend.materialize(g, reg.get(g))))
+    models += [(f"founder_{i}", g) for i, g in enumerate(founders)] + \
+              [(f"child_{i}_of_founder_0", g) for i, g in enumerate(children)]
+    for g in children:
+        paths[g] = (lambda g=g: str(backend.materialize(g, reg.get(g))))
     tag = args.tag
     npz = out / f"{tag}_probs.npz"
     saved = dict(np.load(npz)) if (npz.exists() and args.resume) else {}
@@ -229,7 +244,7 @@ def stage_score(args) -> None:
         if f"probs__{name}" in saved:
             continue
         if gid is not None:
-            scorer.sync_adapters({gid: str(backend.materialize(gid, reg.get(gid)))})
+            scorer.sync_adapters({gid: paths[gid]()})
         t0 = time.perf_counter()
         res = scorer.score(ids, [gid] * len(ids))
         timing[name] = time.perf_counter() - t0
@@ -245,6 +260,7 @@ def stage_score(args) -> None:
                "n_states": len(states), "prompt_tokens": {"mean": float(np.mean([len(x) for x in ids])),
                                                           "max": int(max(len(x) for x in ids))},
                "founder_sigma": args.founder_sigma, "mutation_sigma": args.mutation_sigma,
+               "founder_base": args.founder_base, "founder_base_sha256": backend.founder_base_sha256,
                "genome_seed": args.genome_seed, "seconds_per_model": timing,
                "seconds_per_state": {k: v / len(ids) for k, v in timing.items()}, "models": {}}
     for name, _ in models:
@@ -259,6 +275,9 @@ def stage_score(args) -> None:
             "child_vs_parent_mean": (float(np.mean([tv(saved[f"probs__child_{i}_of_founder_0"], fp[0]).mean()
                                                     for i in range(len(children))])) if children else None),
         }
+        if "probs__bc" in saved:
+            summary["tv"]["founder_vs_bc_mean"] = float(np.mean([tv(p, saved["probs__bc"]).mean() for p in fp]))
+            summary["tv"]["bc_vs_base_mean"] = float(tv(saved["probs__bc"], base).mean())
     (out / f"{tag}_summary.json").write_text(json.dumps(summary, indent=1), encoding="utf-8")
     print(json.dumps(summary, indent=1))
 
@@ -281,6 +300,9 @@ def stage_summarize(args) -> None:
                                                      for j in range(i + 1, len(fp))])) if len(fp) > 1 else None),
             "child_vs_parent_mean": float(np.mean([tv(c, fp[0]).mean() for c in ch])) if ch else None,
         }
+        if "probs__bc" in z.files:
+            summary["tv"]["founder_vs_bc_mean"] = float(np.mean([tv(p, z["probs__bc"]).mean() for p in fp]))
+            summary["tv"]["bc_vs_base_mean"] = float(tv(z["probs__bc"], z["probs__base"]).mean())
     path.write_text(json.dumps(summary, indent=1), encoding="utf-8")
     print(json.dumps(summary, indent=1))
 
@@ -308,6 +330,8 @@ def main(argv=None):
     ap.add_argument("--limit", type=int, default=0, help="score a stratified subset of this many states")
     ap.add_argument("--threads", type=int, default=0)
     ap.add_argument("--resume", action="store_true")
+    ap.add_argument("--founder-base", default=None,
+                    help="PEFT adapter dir (e.g. the BC warm start): founders = it + noise; also scores it as 'bc'")
     ap.add_argument("--states-file", default="states.json")
     ap.add_argument("--extra-reproduce", type=int, default=0,
                     help="states stage: also write states_reproduce.json with this many reproduce-legal states "
