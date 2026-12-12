@@ -485,6 +485,77 @@ Mean greedy fraction over time in half/half: 0.50 (step 0), 0.41 (200), 0.39 (50
 - Outcome is read at a fixed horizon. Coexisting runs are unresolved, not stable.
 - The ecology was calibrated with the greedy default policy (ceiling 1.5).
 
+## Follow-ups: LLM surrogate, heredity controls, ceiling 1.2 (c044_r08, held-out seeds 1000-1019, 2,000 steps)
+
+Measured with `--stage followups` (files `followup_*.csv` and `heredity_*.csv` in
+`analysis/calibration_v2/round2/`; 364.8 s on 4 workers). No ecology parameter was changed.
+
+### 3B surrogate: a scripted stand-in matched to the Qwen2.5-3B-Instruct probe
+
+`SurrogatePolicy` is stochastic. Per agent-step:
+- P(forage) is 0.66 with food on the agent's cell and 0.18 without.
+- P(share) is 0.17.
+- The rest is spread uniformly over the legal moves N/E/S/W.
+- `surrogate3b` is exactly that spec, so reproduce = 0. `surrogate3b_repro` adds the probe's measured
+  P(reproduce | legal) = 0.092 (taken from the move share).
+
+Values come from `docs/V2_LLM_POLICY.md`, competence probe, 3B base, bf16.
+
+| Policy | Extinct runs | Median survival (steps) | Median max gen. | Mean live | Mean completed lifespan | Births / 1000 steps | Starvation share of deaths | Food wasted / run |
+|---|---|---|---|---|---|---|---|---|
+| CalibrationPolicy (ceiling 1.5, default) | 0/20 | 2000 | 24 | 11.73 | 98.4 | 116.7 | 0.925 | 630.7 |
+| RandomPolicy | 19/20 | 731 | 7 | 2.59 | 102.0 | 50.5 | 0.877 | 7.3 |
+| `surrogate3b` (spec; reproduce = 0) | 20/20 | 262 | 0 | 0.91 | 259.4 | 0.0 | 0.007 | 84.5 |
+| `surrogate3b_repro` (+ P(R \| legal) 0.092) | 0/20 | 2000 | 15 | 19.43 | 236.5 | 84.2 | 0.127 | 646.5 |
+| HomeostaticPolicy (reference) | 20/20 | 262 | 0 | 0.91 | 261.0 | 0.0 | 0.000 | 0.0 |
+
+- With reproduce = 0, every run ends at step 262. With `max_age` 261 no founder outlives that, and there
+  are no births. Starvation causes 0.7% of deaths.
+- With the 3B model's measured reproduce rate added, the surrogate survives in 20/20 runs. It reaches a
+  median of 15 generations and sits near the cap of 20 (mean live 19.4).
+- Its movement is random. It does not seek food (the 3B probe measured P(toward | move) at random level).
+  So in this ecology, foraging on food plus a reproduce rate near chance is enough. Navigation is not
+  needed.
+- This is a scripted surrogate, not the model. It ignores energy, signals and waiting; the 3B model put
+  0.12 on wait.
+
+### Heredity: positive and negative control (half/half founders, 20 seeds each)
+
+The heritable `forage_ceiling` trait, as in the invasion test (mutation probability 0.05, step 0.05). The
+negative control redraws the child's ceiling at random (restrained or greedy, 1/2 each), independent of the
+parent, with no mutation.
+
+| Inheritance | Births | Pooled parent–offspring r | Pooled slope (child on parent) | Median per-run r (range) | Children with the parent's value | Greedy fixed / restrained fixed / coexist |
+|---|---|---|---|---|---|---|
+| parent (positive control) | 4,055 | 0.9997 | 0.998 | 0.9996 (0.9990 to 1.000) | 0.971 | 4 / 2 / 14 |
+| random redraw (negative control) | 4,398 | −0.010 | −0.010 | −0.0001 (−0.146 to 0.079) | 0.494 | 0 / 0 / 20 |
+
+- The harness transmits the trait: r ≈ 1 when it is inherited, and ≈ 0 when it is redrawn.
+- The positive-control runs are the half/half invasion runs: same seeds, same RNG streams, and outcomes
+  identical to the invasion table above.
+- As stated there, *selection* on this trait is drift-dominated at N ≈ 20. Offspring per completed life was
+  within 5% between types, and outcomes followed starting frequency. That is a finding, not a failed
+  control.
+
+### Targets with CalibrationPolicy at forage ceiling 1.2 (report only; no retuning)
+
+Same targets, same held-out seeds. RandomPolicy and HomeostaticPolicy runs are shared.
+
+| | ceiling 1.5 (default) | ceiling 1.2 |
+|---|---|---|
+| T1 extinction < 0.10 | 0.00 ✓ | 0.00 ✓ |
+| T2 median max generation ≥ 10 | 24 ✓ | 17 ✓ |
+| T3/T4 mean population fraction in [0.30, 0.80] | 0.587 ✓ | **0.985 ✗ (T4, upper bound)** |
+| T5 fraction of steps at cap < 0.25 | 0.024 ✓ | **0.913 ✗** |
+| T6 median depth-3 lineages at 50% ≥ 2 | 7 ✓ | 16 ✓ |
+| T7 RandomPolicy extinction ≥ 0.80 | 0.95 ✓ | 0.95 ✓ |
+| targets met | 7 / 7 | 5 / 7 |
+| median Ne | 10.8 | 32.8 |
+
+At ceiling 1.2 the population sits at the cap (98.5% of slots, 91% of steps). The cap is then binding,
+and T4 (upper population bound) and T5 fail. Turnover and diversity are higher: Ne 32.8 against 10.8, and 16 depth-3 lineages
+against 7. The targets were calibrated with the ceiling-1.5 policy, which over-eats (see "Commons tests").
+
 ## Round-2 limitations
 
 - One horizon (2,000 steps) and one scripted competent policy. The targets were met by CalibrationPolicy, and
@@ -504,6 +575,7 @@ Mean greedy fraction over time in half/half: 0.50 (step 0), 0.41 (200), 0.39 (50
 | outputs (time series, diagnostics) | 218.4 | — |
 | graded (5 axes, final run) | 1,393.9 | 320 |
 | commons (8-ceiling sweep, 5 impairment axes, 5 invasion conditions) | 2,433.2 | 520 |
+| followups (surrogates, ceiling 1.2, heredity controls) | 364.8 | 160 |
 
 The graded stage was also run twice before the final run (uniform noise only: 321.0 s and 315.2 s); those
 outputs are superseded. Wall-clock times overlap with an unrelated CPU job (the LLM CPU checks) on the same
@@ -515,6 +587,7 @@ machine.
 python analysis/calibrate_v2_ecology.py --stage search --space round2 --search-seeds 0-9 --horizon 2000 --n-coarse 150 --top-k 5 --n-refine-per 12 --search-rng 2 --workers 4 --output-dir analysis/calibration_v2/round2
 python analysis/calibrate_v2_ecology.py --stage heldout --space round2 --heldout-seeds 1000-1019 --horizon 2000 --output-dir analysis/calibration_v2/round2 --candidate-files refine_configs.csv --reference-configs analysis/calibration_v2/refine_configs.csv:c089_r03
 python analysis/calibrate_v2_ecology.py --stage commons --heldout-seeds 1000-1019 --horizon 2000 --workers 4 --output-dir analysis/calibration_v2/round2
+python analysis/calibrate_v2_ecology.py --stage followups --heldout-seeds 1000-1019 --horizon 2000 --workers 4 --output-dir analysis/calibration_v2/round2
 for st in sensitivity outputs graded; do python analysis/calibrate_v2_ecology.py --stage $st --space round2 --search-seeds 0-9 --heldout-seeds 1000-1019 --horizon 2000 --output-dir analysis/calibration_v2/round2 --config-out configs/v2_1r2_calibrated_ageing.yaml; done
 ```
 
