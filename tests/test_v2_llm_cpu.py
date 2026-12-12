@@ -143,6 +143,34 @@ class TestLoRAGenome(unittest.TestCase):
         self.assertEqual(reg.get(c)["dist_to_parent"], 0.0)
 
     @unittest.skipUnless(has("safetensors"), "safetensors not installed")
+    def test_founder_base_is_the_founder_mean(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            plain = tiny_backend(founder_sigma=0.05)
+            rng = np.random.RandomState(9)
+            base = {k: rng.randn(*shape).astype(np.float32) for k, shape in plain.keys}
+            plain.write_adapter(Path(tmp) / "bc", base)
+            wb = tiny_backend(founder_sigma=0.05, founder_base=str(Path(tmp) / "bc"))
+            self.assertEqual(len(wb.founder_base_sha256), 64)
+            for seed in (1, 2):
+                noise = plain.replay([seed])
+                got = wb.replay([seed])
+                for k in base:
+                    np.testing.assert_allclose(got[k], base[k] + noise[k], rtol=0, atol=1e-6)
+            child = wb.replay([1, 7])
+            expect = wb._apply_mutation(wb.replay([1]), 7)
+            for k in base:
+                np.testing.assert_array_equal(child[k], expect[k])
+            zero = tiny_backend(founder_sigma=0.0, founder_base=str(Path(tmp) / "bc"))
+            for k in base:
+                np.testing.assert_array_equal(zero.replay([3])[k], base[k])
+            reg = GenomeRegistry(wb)
+            g = reg.create_founder(np.random.RandomState(0))
+            self.assertEqual(reg.get(g)["founder_base_sha256"], wb.founder_base_sha256)
+            self.assertGreater(reg.get(g)["dist_to_founder_base"], 0)
+            with self.assertRaises(ValueError):
+                tiny_backend(lora_rank=4, founder_base=str(Path(tmp) / "bc"))
+
+    @unittest.skipUnless(has("safetensors"), "safetensors not installed")
     def test_materialize_and_release(self):
         from safetensors.numpy import load_file
 
@@ -396,6 +424,39 @@ class TestHiddenStateWriter(unittest.TestCase):
                 last = torch.tensor(res.hidden[i, 2])
                 np.testing.assert_allclose(inner.model.norm(last).detach().numpy(), hs[-1][0, -1].numpy(), atol=1e-5)
                 self.assertGreater(float((last - hs[-1][0, -1]).abs().max()), 1e-3)
+
+
+@unittest.skipUnless(has("torch") and has("transformers") and has("peft"), "torch/transformers/peft not installed")
+class TestBCTrainCode(unittest.TestCase):
+    """Code-path check of analysis/llm_bc_train.py on a tiny random model (2 optimiser steps; not BC training)."""
+
+    def test_loop_reduces_loss_on_repeated_examples_and_eval_runs(self):
+        import torch
+        from peft import LoraConfig, get_peft_model
+        from transformers import Qwen2Config, Qwen2ForCausalLM
+
+        from analysis.llm_bc_train import evaluate, train_loop
+
+        cfg = Qwen2Config(vocab_size=64, hidden_size=32, intermediate_size=64, num_hidden_layers=2,
+                          num_attention_heads=4, num_key_value_heads=2, max_position_embeddings=64)
+        torch.manual_seed(0)
+        model = get_peft_model(Qwen2ForCausalLM(cfg), LoraConfig(r=8, lora_alpha=16, target_modules=["q_proj", "v_proj"],
+                                                                 lora_dropout=0.0, task_type="CAUSAL_LM"))
+        mask = np.ones(12)
+        labels = list(range(20, 32))
+        rows = [([5, 6, 7, 8], labels[4], mask, "forage_on_food"), ([9, 10, 11], labels[0], mask, "move_toward_food")]
+        before = evaluate(model, rows, labels, 0, "cpu", 2)
+        hist = train_loop(model, rows * 4, 0, "cpu", lr=5e-2, batch=4, micro=2, epochs=1, seed=0, log_every=0)
+        after = evaluate(model, rows, labels, 0, "cpu", 2)
+        self.assertEqual(len(hist), 2)
+        self.assertLess(after["cross_entropy"], before["cross_entropy"])
+        self.assertEqual(set(after["accuracy_by_category"]), {"forage_on_food", "move_toward_food"})
+
+    def test_refuses_cpu_without_flag(self):
+        from analysis.llm_bc_train import main
+
+        with self.assertRaises(SystemExit):
+            main(["--device", "cpu"])
 
 
 class TestRenderOrder(unittest.TestCase):

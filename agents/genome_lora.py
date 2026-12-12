@@ -148,6 +148,7 @@ class LoRAGenomeBackend:
         keep_adapter_files: bool = False,
         module_shapes: Optional[Dict[str, Sequence[int]]] = None,
         model_config: Optional[Dict[str, object]] = None,
+        founder_base: Optional[str] = None,
     ) -> None:
         self.base_model = str(base_model)
         self.lora_rank = int(lora_rank)
@@ -172,6 +173,43 @@ class LoRAGenomeBackend:
         self.materialized: Dict[str, Path] = {}
         self.cache_hits = 0
         self.cache_misses = 0
+        self.founder_base = str(founder_base) if founder_base else None
+        self.founder_base_sha256: Optional[str] = None
+        self._base_tensors: Optional[Dict[str, np.ndarray]] = None
+        if self.founder_base:
+            self._base_tensors, self.founder_base_sha256 = self._load_founder_base(Path(self.founder_base))
+
+    def _load_founder_base(self, directory: Path) -> Tuple[Dict[str, np.ndarray], str]:
+        """Load a PEFT LoRA adapter (e.g. the behaviour-cloning warm start) as the founder mean.
+
+        It must have exactly this backend's keys, shapes, rank, alpha and target modules. Tensors are
+        cast to float32. Returns the tensors and the SHA-256 of ``adapter_model.safetensors``.
+        """
+        try:
+            from safetensors.numpy import load_file
+        except ImportError as exc:  # pragma: no cover - exercised only without the deps
+            raise ImportError("founder_base needs the optional package 'safetensors'") from exc
+        import hashlib
+
+        weights = directory / "adapter_model.safetensors"
+        cfg = json.loads((directory / "adapter_config.json").read_text())
+        if int(cfg.get("r", -1)) != self.lora_rank or float(cfg.get("lora_alpha", -1)) != self.lora_alpha:
+            raise ValueError(f"founder_base rank/alpha {cfg.get('r')}/{cfg.get('lora_alpha')} != "
+                             f"{self.lora_rank}/{self.lora_alpha}")
+        if sorted(cfg.get("target_modules") or []) != sorted(self.target_modules):
+            raise ValueError(f"founder_base target_modules {cfg.get('target_modules')} != {list(self.target_modules)}")
+        raw = load_file(str(weights))
+        expected = dict(self.keys)
+        if set(raw) != set(expected):
+            missing, extra = sorted(set(expected) - set(raw)), sorted(set(raw) - set(expected))
+            raise ValueError(f"founder_base keys differ: missing {missing[:3]}..., unexpected {extra[:3]}...")
+        out: Dict[str, np.ndarray] = OrderedDict()
+        for key, shape in self.keys:
+            arr = np.asarray(raw[key], dtype=np.float32)
+            if tuple(arr.shape) != tuple(shape):
+                raise ValueError(f"founder_base {key} has shape {arr.shape}, expected {shape}")
+            out[key] = arr
+        return out, hashlib.sha256(weights.read_bytes()).hexdigest()
 
     # ------------------------------------------------------------ tensors
     def _founder_tensors(self, seed: int) -> Dict[str, np.ndarray]:
@@ -180,6 +218,8 @@ class LoRAGenomeBackend:
         sigma = np.float32(self.founder_sigma)
         for key, shape in self.keys:
             out[key] = rng.standard_normal(shape, dtype=np.float32) * sigma
+            if self._base_tensors is not None:
+                out[key] = self._base_tensors[key] + out[key]
         return out
 
     def _mutation_noise(self, seed: int) -> Dict[str, np.ndarray]:
@@ -234,8 +274,12 @@ class LoRAGenomeBackend:
     def init_founder(self, rng: np.random.RandomState) -> Dict[str, object]:
         seed = int(rng.randint(0, _SEED_MAX))
         tensors = self.tensors([seed])
-        return {"seed_chain": [seed], "generation": 0, "dist_to_parent": None, "dist_to_founder": 0.0,
-                "norm": l2_norm(tensors)}
+        payload = {"seed_chain": [seed], "generation": 0, "dist_to_parent": None, "dist_to_founder": 0.0,
+                   "norm": l2_norm(tensors)}
+        if self._base_tensors is not None:
+            payload["founder_base_sha256"] = self.founder_base_sha256
+            payload["dist_to_founder_base"] = l2_distance(tensors, self._base_tensors)
+        return payload
 
     def mutate(self, parent_payload: Dict[str, object], rng: np.random.RandomState) -> Dict[str, object]:
         seed = int(rng.randint(0, _SEED_MAX))
@@ -315,6 +359,8 @@ class LoRAGenomeBackend:
             "mutation_sigma": self.mutation_sigma,
             "num_params": self.num_params,
             "num_target_modules": len(self.module_shapes),
+            "founder_base": self.founder_base,
+            "founder_base_sha256": self.founder_base_sha256,
         }
 
 

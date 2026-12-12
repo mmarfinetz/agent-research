@@ -22,5 +22,9 @@
  "commons": {
   "wall_clock_seconds": 2433.2,
   "workers": 4
+ },
+ "followups": {
+  "wall_clock_seconds": 364.8,
+  "workers": 4
  }
 }
