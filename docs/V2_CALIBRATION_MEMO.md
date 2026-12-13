@@ -537,6 +537,22 @@ parent, with no mutation.
   within 5% between types, and outcomes followed starting frequency. That is a finding, not a failed
   control.
 
+### BC-teacher proxy: CalibrationPolicy with a per-agent forage-ceiling mixture
+
+The behaviour-cloning data come from CalibrationPolicy at ceilings 0.8, 0.9, …, 1.5. As a scripted proxy for
+that teacher, each agent (founder or child) draws its ceiling uniformly from those 8 values, independent of
+its parent. No mutation; same held-out seeds. Measured with `--stage followups --followups teacherproxy`
+(`followup_teacher_proxy_*.csv`; 53.3 s on 3 workers).
+
+| | Extinct runs | Frac. steps at cap | Mean live | Births / 1000 steps | Median max gen. | Mean completed lifespan | Starvation share of deaths |
+|---|---|---|---|---|---|---|---|
+| BC-teacher proxy (ceiling mixture) | 0/20 | 0.887 | 19.67 | 89.9 | 17 | 223.8 | 0.20 |
+| CalibrationPolicy, ceiling 1.5 (reference) | 0/20 | 0.024 | 11.73 | 116.7 | 24 | 98.4 | 0.925 |
+| CalibrationPolicy, ceiling 1.2 (reference) | 0/20 | 0.913 | 19.71 | 80.0 | 17 | 250.1 | 0.057 |
+
+The proxy population sits at the cap for 89% of steps, like the ceiling-1.2 policy, so it would miss T4
+and T5. The LLM lineage run's values for comparison are pending (GPU). Nothing was retuned.
+
 ### Targets with CalibrationPolicy at forage ceiling 1.2 (report only; no retuning)
 
 Same targets, same held-out seeds. RandomPolicy and HomeostaticPolicy runs are shared.
@@ -576,6 +592,7 @@ against 7. The targets were calibrated with the ceiling-1.5 policy, which over-e
 | graded (5 axes, final run) | 1,393.9 | 320 |
 | commons (8-ceiling sweep, 5 impairment axes, 5 invasion conditions) | 2,433.2 | 520 |
 | followups (surrogates, ceiling 1.2, heredity controls) | 364.8 | 160 |
+| followups: BC-teacher proxy (3 workers) | 53.3 | 20 |
 
 The graded stage was also run twice before the final run (uniform noise only: 321.0 s and 315.2 s); those
 outputs are superseded. Wall-clock times overlap with an unrelated CPU job (the LLM CPU checks) on the same

@@ -25,6 +25,11 @@
  },
  "followups": {
   "wall_clock_seconds": 364.8,
-  "workers": 4
+  "workers": 4,
+  "note": "restored from the run log; overwritten by the teacherproxy run"
+ },
+ "followups_teacherproxy": {
+  "wall_clock_seconds": 53.3,
+  "workers": 3
  }
 }
