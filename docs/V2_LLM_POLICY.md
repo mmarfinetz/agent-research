@@ -290,6 +290,39 @@ scripted prior, not the model's own competence. That should be stated in any pap
 | Training on GPU | arithmetic, not a measurement: 2 × 1.31e9 non-embedding params × 1,090 tokens × 2.2 (train/forward ratio measured on CPU) ≈ 6.3e12 FLOP / example, ≈ 1.3e17 FLOP for 20,000 | GPU-hours = 20,000 × (s / example from the runbook's `bc_timing` step) / 3600; **pending GPU run** |
 
 
+## Heredity measurement and BC epochs (prepared; pending GPU run)
+
+Warm-start part 1 was run on Colab (A100) by the researcher. Its outputs are not in this repository. The steps
+below are in `scripts/gpu_runbook.sh` and need `runs/llm_gpu/bc_adapter` (the 1-epoch adapter). It stays the
+founder base; the epoch study writes to separate directories.
+
+| Runbook step | What it does | Output |
+|---|---|---|
+| `heredity_runs` | 2,000-step (10-episode) lineages on c044_r08 from BC founders. founder_sigma 0.02 with seeds 1000–1004 and 0.01 with seeds 1000–1002 (`HEREDITY_RUNS`). Each run dir gets `config.json`, and the runner runs under `/usr/bin/time -v`. | `runs/v2_2/heredity/sigma<σ>_seed<s>/` (+ `runner.log`, `run_summary.json` with `wall_seconds`, `agent_steps`, `seconds_per_agent_step`) |
+| `heredity_score` | Rebuilds every genome from its seed chain (with the run's founder base and sigmas) and scores it on the fixed 200 probe states (vLLM, bf16, 16 adapters per batch; run-unique adapter ids) | `<run>/genome_probs.npz`, `<run>/genome_scoring.json` (GPU seconds) |
+| `heredity_report` | Mean TV for parent–child, siblings, grandparent–grandchild and unrelated same-generation pairs (different founders; up to 2,000 sampled per run). Per run, and per σ group with a bootstrap 95% CI across seeds (10,000 resamples). Also the per-run ecology report. | `runs/llm_gpu/heredity/heredity_tv_{runs,summary}.csv`, `lineage_report.csv` |
+| `bc_epochs` | Trains 2- and 3-epoch adapters (same data) into `bc_adapter_e2`, `bc_adapter_e3`. Probes the 1-, 2- and 3-epoch adapters (model `bc`) and compares validation accuracy by category (`move_toward_food` first) and probe P(toward \| move) | `runs/llm_gpu/bc_epochs_report.{csv,json}` |
+
+Per-run ecology report (`analysis/lineage_run_report.py`):
+- fraction of steps at the cap and mean live;
+- births per 1,000 steps;
+- birth failures by reason: `low_energy`, `cooldown`, `insufficient_after_costs`, `no_slot`,
+  `no_free_cell`. The runner now writes `birth_failures.csv`; it is logging only, with no change to the
+  mechanics;
+- deaths by cause (starvation, age), highest generation and timing.
+
+The runbook installs GNU time before any step if `/usr/bin/time` is missing.
+
+**Checked on CPU.**
+- The heredity pipeline ran end to end with the transformers backend in fp32: a 60-step LoRA lineage with a
+  fake founder base and a scripted policy, 17 genomes rebuilt and scored on 2 states, all four pair types
+  formed, bootstrap summary written. The numbers are not meaningful.
+- Pair construction, TV and bootstrap have unit tests.
+- **Not checked here:** the script's vLLM path, the heredity runs themselves, and the epoch training.
+
+The scripted comparison for the LLM runs' cap occupancy and births (BC-teacher proxy, CPU) is in
+V2_CALIBRATION_MEMO.md: 0.887 of steps at the cap and 89.9 births per 1,000 steps, on 20 held-out seeds.
+
 ## Benchmark table — pending GPU run
 
 `analysis/bench_llm_policy.py --backend both --pops 4,8,16` measures steps/s, s per agent-step, peak GPU
