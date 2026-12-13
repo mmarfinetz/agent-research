@@ -350,6 +350,21 @@ class TestHeredityControls(unittest.TestCase):
         with self.assertRaises(ValueError):
             simulate(env_config, episodes, "calibration", 5, horizon=50, trait={"inherit": "bogus"})
 
+    def test_mixture_draws_per_agent_and_single_value_matches_baseline(self):
+        env_config, episodes = build_env_config(PARAMS, 400)
+        base = simulate(env_config, episodes, "calibration", 3, horizon=400)
+        one = simulate(env_config, episodes, "calibration", 3, horizon=400,
+                       trait={"founders": "mixture", "inherit": "mixture", "mixture": [1.5]})
+        self.assertEqual(json.dumps(base["lineage"], sort_keys=True), json.dumps(one["lineage"], sort_keys=True))
+        mix = [0.8, 0.9, 1.0, 1.1, 1.2, 1.3, 1.4, 1.5]
+        log = simulate(env_config, episodes, "calibration", 3, horizon=400,
+                       trait={"founders": "mixture", "inherit": "mixture", "mixture": mix})
+        cs = log["trait"]["ceilings"]
+        self.assertTrue(all(c in mix for c in cs.values()))
+        self.assertGreater(len(set(cs.values())), 3)
+        with self.assertRaises(ValueError):
+            simulate(env_config, episodes, "calibration", 3, horizon=50, trait={"founders": "mixture", "inherit": "mixture"})
+
 
 class TestSurrogatePolicy(unittest.TestCase):
     def test_probabilities_follow_spec(self):

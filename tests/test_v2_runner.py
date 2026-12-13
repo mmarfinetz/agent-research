@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 
 from test_support import PROJECT_ROOT
-from agents.runner import (BIRTHS_COLUMNS, LINEAGE_COLUMNS, MESSAGES_COLUMNS, STEPS_COLUMNS, LineageRunner,
+from agents.runner import (BIRTH_FAILURE_COLUMNS, BIRTHS_COLUMNS, LINEAGE_COLUMNS, MESSAGES_COLUMNS, STEPS_COLUMNS, LineageRunner,
                            load_config, main)
 
 SMOKE = PROJECT_ROOT / "configs" / "v2_0_symbol_births_memory_smoke.yaml"
@@ -42,7 +42,13 @@ class TestRunner(unittest.TestCase):
             for row in births:
                 self.assertTrue(row["child_genome_id"] and row["parent_genome_id"])
             self.assertTrue(steps)
-            self.assertTrue(json.loads((Path(tmp) / "run_summary.json").read_text()))
+            run_summary = json.loads((Path(tmp) / "run_summary.json").read_text())
+            self.assertTrue(run_summary)
+            header, failures = read(Path(tmp) / "birth_failures.csv")
+            self.assertEqual(header, BIRTH_FAILURE_COLUMNS)
+            self.assertEqual(len(failures), summary["birth_failures"])
+            self.assertEqual(run_summary["agent_steps"], len(steps))
+            self.assertGreater(run_summary["wall_seconds"], 0)
 
     def test_runner_is_deterministic_and_clonable(self):
         a, b = LineageRunner(short_config()), LineageRunner(short_config())

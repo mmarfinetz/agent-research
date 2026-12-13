@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import time
 import sys
 from copy import deepcopy
 from pathlib import Path
@@ -48,6 +49,7 @@ BIRTHS_COLUMNS = [
     "episode", "step", "global_step", "parent_uid", "child_uid", "slot", "child_row", "child_col",
     "parent_genome_id", "child_genome_id",
 ]
+BIRTH_FAILURE_COLUMNS = ["episode", "step", "global_step", "uid", "slot", "reason", "order"]
 POLICY_COLUMNS = [
     "episode", "step", "global_step", "uid", "genome_id", "action", "probs", "entropy",
     "label_mass", "legal_mass", "label_logprobs", "extra_logprobs",
@@ -335,6 +337,8 @@ class LineageRunner:
             ("births.csv", BIRTHS_COLUMNS, births),
             ("lineage.csv", LINEAGE_COLUMNS, lineage),
             ("policy.csv", POLICY_COLUMNS, self.policy_rows),
+            ("birth_failures.csv", BIRTH_FAILURE_COLUMNS,
+             [{k: _blank(f.get(k)) for k in BIRTH_FAILURE_COLUMNS} for f in env.birth_failure_log]),
         ):
             path = output_dir / name
             with path.open("w", newline="", encoding="utf-8") as handle:
@@ -371,7 +375,12 @@ def main(argv: Optional[List[str]] = None) -> Dict[str, object]:
     config = load_config(args.config)
     output_dir = resolve_output_dir(args.output_dir or config.get("output_dir"))
     runner = LineageRunner(config, output_dir=output_dir)
+    t0 = time.perf_counter()
     summary = runner.run(episodes=args.episodes)
+    wall = time.perf_counter() - t0
+    agent_steps = len(runner.step_rows)
+    summary.update({"wall_seconds": wall, "agent_steps": agent_steps,
+                    "seconds_per_agent_step": wall / agent_steps if agent_steps else None})
     runner.write_logs(output_dir)
     (output_dir / "run_summary.json").write_text(json.dumps(summary, indent=1), encoding="utf-8")
     print(json.dumps({"output_dir": str(output_dir), **summary}))

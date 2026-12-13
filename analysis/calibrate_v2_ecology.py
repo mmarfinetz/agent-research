@@ -300,7 +300,9 @@ TRAIT_DEFAULTS = {
     "invader_frac": 0.10,      # fraction of live agents converted (rounded, at least 1)
     "mutation_prob": 0.05,     # per birth: probability the child's ceiling moves by +/- mutation_step
     "mutation_step": 0.05,
-    "inherit": "parent",       # "parent" (child = parent's ceiling, then mutation) | "random" (negative control:
+    "mixture": None,           # list of ceilings for founders="mixture" / inherit="mixture" (each agent draws one
+                               # uniformly, independent of its parent: the BC teacher's per-agent ceiling mixture)
+    "inherit": "parent",       # "parent" (child = parent's ceiling, then mutation) | "mixture" (see above) | "random" (negative control:
                                # the child's ceiling is redrawn as restrained or greedy with probability 1/2 each,
                                # independent of the parent; no mutation)
     "series_every": 50,
@@ -331,8 +333,12 @@ def simulate(env_config: Mapping[str, object], episodes: int, policy_name: str, 
         tr["midpoint"] = 0.5 * (tr["restrained"] + tr["greedy"])
         trait_rng = np.random.RandomState([seed, 5])
         redraw_rng = np.random.RandomState([seed, 7])
-        if tr["inherit"] not in ("parent", "random"):
-            raise ValueError(f"trait inherit must be 'parent' or 'random', got {tr['inherit']!r}")
+        if tr["inherit"] not in ("parent", "random", "mixture"):
+            raise ValueError(f"trait inherit must be 'parent', 'random' or 'mixture', got {tr['inherit']!r}")
+        if "mixture" in (tr["inherit"], tr["founders"]):
+            if not tr["mixture"]:
+                raise ValueError("trait mixture needs a non-empty list of ceilings")
+            tr["mixture"] = [float(c) for c in tr["mixture"]]
         birth_pairs: List[Tuple[float, float]] = []
         assign_rng = np.random.RandomState([seed, 6])
         founders = sorted(int(u) for u, r in env.lineage.items() if int(r["generation"]) == 0)
@@ -342,6 +348,9 @@ def simulate(env_config: Mapping[str, object], episodes: int, policy_name: str, 
             order = list(assign_rng.permutation(founders))
             for i, uid in enumerate(order):
                 ceilings[int(uid)] = tr["greedy"] if i < n_greedy else tr["restrained"]
+        elif tr["founders"] == "mixture":
+            for uid in founders:
+                ceilings[uid] = float(tr["mixture"][assign_rng.randint(len(tr["mixture"]))])
         else:
             for uid in founders:
                 ceilings[uid] = tr[str(tr["founders"])]
@@ -431,6 +440,8 @@ def simulate(env_config: Mapping[str, object], episodes: int, policy_name: str, 
                     c = parent_c
                     if tr["inherit"] == "random":
                         c = tr["greedy"] if redraw_rng.rand() < 0.5 else tr["restrained"]
+                    elif tr["inherit"] == "mixture":
+                        c = float(tr["mixture"][redraw_rng.randint(len(tr["mixture"]))])
                     elif trait_rng.rand() < float(tr["mutation_prob"]):
                         c = c + float(tr["mutation_step"]) * (1 if trait_rng.rand() < 0.5 else -1)
                         c = float(np.clip(c, tr["restrained"], tr["greedy"]))
@@ -1330,6 +1341,28 @@ def stage_followups(args, targets, out: Path) -> None:
     chosen_id, params = chosen_params(out)
     seeds = parse_seeds(args.heldout_seeds)
     parts = set((args.followups or "surrogate,heredity,ceiling").split(","))
+    if "teacherproxy" in parts:
+        mix = [float(c) for c in (args.ceilings or ",".join(map(str, DEFAULT_CEILINGS))).split(",")]
+        trait = {"founders": "mixture", "inherit": "mixture", "mixture": mix, "invader": None, "mutation_prob": 0.0}
+        jobs = [(dict(params), "teacherproxy", "mixture", "calibration", trait, int(sd), args.horizon) for sd in seeds]
+        if args.workers <= 1:
+            res = [commons_job(j) for j in jobs]
+        else:
+            with ProcessPoolExecutor(max_workers=args.workers) as pool:
+                res = list(pool.map(commons_job, jobs, chunksize=1))
+        tp = pd.DataFrame([r for r, _ in res])
+        tp.to_csv(out / "followup_teacher_proxy_runs.csv", index=False)
+        deaths = float(tp.deaths.sum())
+        pd.DataFrame([{"chosen_config_id": chosen_id, "policy": "calibration, ceiling ~ U{" + ",".join(map(str, mix)) + "} per agent",
+                       "n_seeds": int(len(tp)), "extinction_rate": float(tp.extinct.mean()),
+                       "frac_steps_at_cap": float(tp.frac_steps_at_cap.mean()),
+                       "mean_live": float(tp.mean_live.mean()),
+                       "births_per_1000_steps": float(tp.births_per_1000_steps.mean()),
+                       "median_max_generation": float(tp.max_generation.median()),
+                       "mean_completed_lifespan": float(tp.mean_completed_lifespan.mean()),
+                       "starvation_share_of_deaths": float(tp.starvation_deaths.sum() / deaths) if deaths else float("nan"),
+                       "mean_ceiling_end": float(tp.mean_ceiling_end.mean())}]).to_csv(
+            out / "followup_teacher_proxy_summary.csv", index=False)
     t = dict(DEFAULT_TARGETS, **targets)
     if parts & {"surrogate", "ceiling"}:
         policies = ["calibration", "random"]
@@ -1546,7 +1579,7 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     parser.add_argument("--space-json", default=None,
                         help='JSON overriding SEARCH_SPACE entries, e.g. {"max_population": [[14, 16, 20], null, "choice"]}')
     parser.add_argument("--tag", default="", help="prefix for search output files and config ids")
-    parser.add_argument("--followups", default=None, help="comma-separated subset of surrogate,heredity,ceiling")
+    parser.add_argument("--followups", default=None, help="comma-separated subset of surrogate,heredity,ceiling,teacherproxy")
     parser.add_argument("--ceilings", default=None, help="comma-separated forage ceilings for the commons sweep")
     parser.add_argument("--mutation-prob", type=float, default=TRAIT_DEFAULTS["mutation_prob"])
     parser.add_argument("--mutation-step", type=float, default=TRAIT_DEFAULTS["mutation_step"])

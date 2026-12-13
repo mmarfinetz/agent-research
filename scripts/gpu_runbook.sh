@@ -9,7 +9,7 @@
 # Warm start: bc_data -> bc_train -> bc_probe -> bc_sigma -> choose BC_FOUNDER_SIGMA -> bc_lineage -> bc_summary.
 set -euo pipefail
 
-STEPS="${STEPS:-env cpu_tests tests bench probe bc_timing smoke summary bc_data bc_train bc_probe bc_sigma bc_lineage bc_summary}"
+STEPS="${STEPS:-env cpu_tests tests bench probe bc_timing smoke summary bc_data bc_train bc_probe bc_sigma bc_lineage bc_summary heredity_runs heredity_score heredity_report bc_epochs}"
 BC_FOUNDER_SIGMA="${BC_FOUNDER_SIGMA:-0.02}"   # set from the bc_sigma re-sweep before bc_lineage
 VENV="${VENV:-.venv-llm}"
 MODEL="${V2_LLM_MODEL:-Qwen/Qwen2.5-1.5B-Instruct}"
@@ -18,6 +18,14 @@ mkdir -p "$OUT"
 PY="$VENV/bin/python"
 
 has_step() { [[ " $STEPS " == *" $1 "* ]]; }
+
+# GNU time (/usr/bin/time -v: wall clock and peak memory) is used by the lineage steps; install it up front.
+if [[ ! -x /usr/bin/time ]]; then
+  echo "== installing GNU time =="
+  if [[ $(id -u) -eq 0 ]]; then apt-get update -qq && apt-get install -y -qq time
+  else sudo apt-get update -qq && sudo apt-get install -y -qq time; fi
+fi
+/usr/bin/time --version 2>&1 | head -n 1
 
 if has_step env; then
   echo "== environment =="
@@ -123,4 +131,58 @@ fi
 if has_step bc_summary; then
   echo "== BC lineage-run log summary =="
   "$PY" scripts/summarize_llm_smoke.py runs/v2_2/llm_lora_bc_smoke | tee "$OUT/bc_lineage_summary.json"
+fi
+
+# ---------------------------------------------------------------- heredity measurement (needs bc_adapter)
+# 2,000-step lineages (10 episodes) on c044_r08 from BC founders: founder_sigma 0.02 (seeds 1000-1004) and
+# 0.01 (seeds 1000-1002). Each run dir gets config.json (the exact config) for rebuilding genomes and reports.
+HEREDITY_RUNS="${HEREDITY_RUNS:-0.02:1000 0.02:1001 0.02:1002 0.02:1003 0.02:1004 0.01:1000 0.01:1001 0.01:1002}"
+HER=runs/v2_2/heredity
+
+if has_step heredity_runs; then
+  echo "== heredity lineage runs (vLLM + BC founders), 2,000 steps each =="
+  for spec in $HEREDITY_RUNS; do
+    sigma="${spec%%:*}"; seed="${spec##*:}"; dir="$HER/sigma${sigma}_seed${seed}"
+    if [[ -f "$dir/run_summary.json" ]]; then echo "skip $dir (done)"; continue; fi
+    mkdir -p "$dir"
+    "$PY" -c "import json; c=json.load(open('configs/v2_2_llm_lora_bc_smoke.yaml')); c['seed']=int('$seed'); c['output_dir']='$dir'; c['run']={'episodes': 10}; g=c['harness']['genome']; g['founder_base']='$OUT/bc_adapter'; g['founder_sigma']=float('$sigma'); g['keep_adapter_files']=False; json.dump(c, open('$dir/config.json','w'), indent=2)"
+    /usr/bin/time -v "$PY" -m agents.runner --config "$dir/config.json" 2>&1 | tee "$dir/runner.log"
+  done
+fi
+
+if has_step heredity_score; then
+  echo "== rebuild every genome from its seed chain and score it on the 200 probe states =="
+  "$PY" analysis/llm_heredity_tv.py --stage score --runs $(ls -d $HER/sigma*_seed* ) --backend vllm --dtype bfloat16 \
+      --batch-adapters 16 2>&1 | tee "$OUT/heredity_score.log"
+fi
+
+if has_step heredity_report; then
+  echo "== heredity TV (bootstrap 95% CI across seeds) and per-run ecology =="
+  g02=$(ls -d $HER/sigma0.02_seed* | paste -sd, -); g01=$(ls -d $HER/sigma0.01_seed* | paste -sd, -)
+  "$PY" analysis/llm_heredity_tv.py --stage analyze --groups "sigma0.02=$g02" "sigma0.01=$g01" --out "$OUT/heredity" \
+      2>&1 | tee "$OUT/heredity_tv.log"
+  "$PY" analysis/lineage_run_report.py $(ls -d $HER/sigma*_seed*) --out "$OUT/heredity/lineage_report.csv" \
+      | tee "$OUT/heredity/lineage_report.json"
+  for d in $HER/sigma*_seed*; do echo "$d $(cat $d/genome_scoring.json | tr -d '\n ')"; done | tee "$OUT/heredity/scoring_times.txt"
+fi
+
+# ---------------------------------------------------------------- BC epochs (the 1-epoch adapter is not touched)
+if has_step bc_epochs; then
+  echo "== BC adapters trained for 2 and 3 epochs (same data; separate dirs), probed as model 'bc' =="
+  mkdir -p "$OUT/probe_bc_epochs"
+  cp analysis/llm_probe/states.json "$OUT/probe_bc_epochs/"
+  for e in 2 3; do
+    if [[ ! -f "$OUT/bc_adapter_e$e/bc_metrics.json" ]]; then
+      "$PY" analysis/llm_bc_train.py --data runs/bc_data --out "$OUT/bc_adapter_e$e" --epochs "$e" --device cuda \
+          2>&1 | tee "$OUT/bc_train_e$e.log"
+    fi
+  done
+  for a in bc_adapter bc_adapter_e2 bc_adapter_e3; do
+    "$PY" analysis/llm_competence_probe.py --stage score --dtype bfloat16 --device cuda --out-dir "$OUT/probe_bc_epochs" \
+        --tag "$a" --founder-base "$OUT/$a" --n-founders 0 --n-children 0 2>&1 | tee -a "$OUT/bc_epochs_probe.log"
+  done
+  "$PY" analysis/bc_epochs_report.py "e1=$OUT/bc_adapter:$OUT/probe_bc_epochs/bc_adapter_summary.json" \
+      "e2=$OUT/bc_adapter_e2:$OUT/probe_bc_epochs/bc_adapter_e2_summary.json" \
+      "e3=$OUT/bc_adapter_e3:$OUT/probe_bc_epochs/bc_adapter_e3_summary.json" --out "$OUT/bc_epochs_report.csv" \
+      | tee "$OUT/bc_epochs_report.json"
 fi
