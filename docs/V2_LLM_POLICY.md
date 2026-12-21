@@ -195,7 +195,7 @@ By energy bin:
   addresses this.
 
 
-## Behaviour-cloning warm start (prepared; training not run)
+## Behaviour-cloning warm start (trained on Colab; results under "Phase 2 results")
 
 Goal: founders that forage, move toward food and reproduce from generation 0, with heritable variation
 around that competence. Model: Qwen2.5-1.5B-Instruct. Data are generated and checked. Training, probing
@@ -290,7 +290,7 @@ scripted prior, not the model's own competence. That should be stated in any pap
 | Training on GPU | arithmetic, not a measurement: 2 × 1.31e9 non-embedding params × 1,090 tokens × 2.2 (train/forward ratio measured on CPU) ≈ 6.3e12 FLOP / example, ≈ 1.3e17 FLOP for 20,000 | GPU-hours = 20,000 × (s / example from the runbook's `bc_timing` step) / 3600; **pending GPU run** |
 
 
-## Heredity measurement and BC epochs (prepared; pending GPU run)
+## Heredity measurement and BC epochs (runbook steps; run on Colab 2026-12-13, results below)
 
 Warm-start part 1 was run on Colab (A100) by the researcher. Its outputs are not in this repository. The steps
 below are in `scripts/gpu_runbook.sh` and need `runs/llm_gpu/bc_adapter` (the 1-epoch adapter). It stays the
@@ -322,6 +322,110 @@ The runbook installs GNU time before any step if `/usr/bin/time` is missing.
 
 The scripted comparison for the LLM runs' cap occupancy and births (BC-teacher proxy, CPU) is in
 V2_CALIBRATION_MEMO.md: 0.887 of steps at the cap and 89.9 births per 1,000 steps, on 20 held-out seeds.
+
+## Phase 2 results (GPU on Colab; recovered from displayed outputs)
+
+**Provenance.** Run on Colab on 2026-12-13 at commit `6583dcf`, on an A100 according to the researcher's
+report (the recovered text does not name the GPU) (cell 3 finished 22:13 UTC, cell 4
+23:08 UTC). The files these cells wrote were not found on Drive. On 2026-12-21 the values were copied from
+the displayed outputs of the unsaved Colab tab. They are as displayed: rounded to 6 decimals, and some
+columns were hidden in the display (`...`). The copy is committed verbatim as
+`analysis/llm_gpu_results/phase2_recovered_2026-12-13.txt` (SHA-256 `98c7bf52…4490b80`).
+
+These values cannot be recomputed from files in this repository. The per-run TV values behind the bootstrap
+CIs, the per-genome probabilities and the `insufficient_after_costs` failure column were not displayed.
+
+**Consistency checks (done here on the recovered values).**
+- In all 8 runs, agents logged = genomes scored = births + 7 founders.
+- Births per 1,000 steps = births / 2.
+- Seconds per agent-step = wall seconds / agent-steps (to the displayed precision).
+- Deaths plus agents alive at the end account for every agent (20 alive at the end in 7 runs, 19 in one).
+
+### Heredity: mean TV over the 200 probe states (bootstrap 95% CI across seeds)
+
+| founder_sigma (runs) | Parent–child | Siblings | Grandparent–grandchild | Unrelated, same generation | Unrelated ÷ parent–child |
+|---|---|---|---|---|---|
+| 0.02 (5) | 0.0271 [0.0255, 0.0286], n = 899 | 0.0345 [0.0320, 0.0365], n = 301 | 0.0344 [0.0321, 0.0363], n = 844 | 0.2081 [0.1864, 0.2326], n = 2,742 | 7.7 |
+| 0.01 (3) | 0.0148 [0.0140, 0.0153], n = 488 | 0.0176 [0.0163, 0.0183], n = 105 | 0.0175 [0.0165, 0.0186], n = 462 | 0.0713 [0.0579, 0.0820], n = 1,881 | 4.8 |
+
+- n is the number of pairs pooled over runs. The CIs resample runs, so with 3 runs (σ 0.01) they are
+  coarse.
+- Unrelated minus parent–child TV, paired by seed (seeds 1000–1002 were run at both σ):
+  - σ 0.01: 0.044, 0.067, 0.059.
+  - σ 0.02: 0.153, 0.186, 0.186.
+  - Positive in every run.
+- Relatives are much more alike than unrelated agents of the same generation, at both σ. TV rises from
+  parent–child to the two-step relations, siblings and grandparent–grandchild, which are equal within
+  their CIs.
+- Halving founder_sigma from 0.02 to 0.01 cut unrelated TV from 0.208 to 0.071 and parent–child TV from
+  0.027 to 0.015. The mutation sigma was 0.002 in both.
+- Pilot (cell 2: one 400-step run, 42 genomes): parent–child 0.0143 (35 pairs), siblings 0.0175 (6),
+  grandparent–grandchild 0.0169 (26), unrelated 0.0613 (165). Its founder_sigma is not stated in the
+  recovered text.
+
+### Ecology of the LLM runs (c044_r08, 2,000 steps, seeds 1000–1004 / 1000–1002)
+
+| Run | Frac. steps at cap | Mean live | Births / 1000 steps | Birth failures: no_slot / no_free_cell / low_energy / cooldown | Deaths: starvation / age | Highest gen. | Wall s (runner) | s / agent-step | Scoring s (genomes) |
+|---|---|---|---|---|---|---|---|---|---|
+| σ0.01 seed1000 | 0.8915 | 19.72 | 84.0 | 16,044 / 93 / 0 / 0 | 15 / 140 | 17 | 1,039.6 | 0.02636 | 579.4 (175) |
+| σ0.01 seed1001 | 0.8935 | 19.70 | 81.0 | 18,388 / 73 / 0 / 0 | 9 / 140 | 18 | 1,031.8 | 0.02619 | 557.2 (169) |
+| σ0.01 seed1002 | 0.8925 | 19.68 | 79.0 | 18,342 / 67 / 0 / 0 | 5 / 140 | 14 | 1,034.6 | 0.02629 | 544.1 (165) |
+| σ0.02 seed1000 | 0.8785 | 19.64 | 90.0 | 13,451 / 135 / 0 / 0 | 41 / 126 | 15 | 1,018.1 | 0.02592 | 617.1 (187) |
+| σ0.02 seed1001 | 0.8680 | 19.66 | 87.0 | 16,268 / 154 / 0 / 0 | 25 / 136 | 16 | 1,038.9 | 0.02642 | 596.4 (181) |
+| σ0.02 seed1002 | 0.9145 | 19.76 | 84.0 | 15,521 / 35 / 0 / 0 | 16 / 139 | 17 | 1,026.7 | 0.02598 | 578.4 (175) |
+| σ0.02 seed1003 | 0.8670 | 19.71 | 101.0 | 13,241 / 136 / 0 / 0 | 71 / 118 | 17 | 1,031.0 | 0.02615 | 689.8 (209) |
+| σ0.02 seed1004 | 0.9075 | 19.74 | 87.5 | 14,603 / 37 / 0 / 0 | 33 / 130 | 16 | 1,033.1 | 0.02616 | 601.1 (182) |
+
+No run went extinct.
+
+Means (computed here from the rows above), with the CPU proxy for comparison:
+
+| | Frac. steps at cap | Births / 1000 steps | Starvation share of deaths |
+|---|---|---|---|
+| LLM σ0.02 (5 runs) | 0.887 | 89.9 | 0.22 |
+| LLM σ0.01 (3 runs) | 0.893 | 81.3 | 0.07 |
+| BC-teacher proxy (CPU, 20 seeds) | 0.887 | 89.9 | 0.20 |
+
+- Like its scripted teacher, the LLM population sits at the cap for about 89% of steps. It would miss
+  T4/T5 for the same reason the proxy does.
+- Almost all birth failures are `no_slot`: 13,241–18,388 per run, from reproduce attempts while the
+  population is full.
+- Nothing was retuned.
+
+**Cost (measured on the Colab GPU).**
+- Lineage runner: 0.0259–0.0264 s per agent-step, 1,018–1,039 s per 2,000-step run (about 39,300–39,500
+  agent-steps).
+- Scoring: about 3.3 s per genome (200 states each), 544–690 s per run.
+- Totals over the 8 runs: 8,253.9 s runner + 4,763.5 s scoring ≈ 3.6 GPU-hours.
+
+### BC epochs (cell 4; validation set and the 200 probe states)
+
+| | 1 epoch (founder base) | 2 epochs | 3 epochs |
+|---|---|---|---|
+| train seconds | 1,070.1 | 2,139.5 | 3,209.1 |
+| val cross-entropy | 0.674 | 0.636 | 0.577 |
+| val accuracy (legal argmax) | 0.754 | 0.760 | 0.785 |
+| val accuracy: move_toward_food | **0.355** | **0.320** | **0.431** |
+| val accuracy: forage_on_food / reproduce / wait | 1.000 / 1.000 / 0.946 | 1.000 / 1.000 / 0.958 | 1.000 / 0.972 / 0.950 |
+| val accuracy: move_other / signal | 0.541 / 0.000 | 0.934 / 0.000 | 0.836 / 0.079 |
+| val label mass | 0.9988 | 0.9994 | 0.9994 |
+| probe P(forage \| food) | 0.924 | 0.928 | 0.921 |
+| probe P(toward \| move) (uniform-move baseline 0.394) | 0.442 | 0.429 | **0.532** |
+| probe P(reproduce \| legal) ¹ | 0.726 | 0.790 | 0.532 |
+| probe label mass | 0.9988 | 0.9993 | 0.9993 |
+
+¹ The `bc_epochs` step probes `states.json` only. R is legal in 7 of its 200 states, so this column rests on 7
+states; the 25-state reproduce set was not used.
+
+- After 1 epoch the adapter forages on food (0.92 on the probe, against 0.004 for the base model) and
+  reproduces when legal (0.73, against 0.016).
+- Movement toward food is weak after 1 epoch: 0.355 validation accuracy, and 0.442 probe P(toward | move)
+  against 0.394 for random moves.
+- 3 epochs raise both, to 0.431 and 0.532. 2 epochs did not.
+- The 1-epoch adapter stayed the founder base for the heredity runs, as instructed.
+- BC training cost on the Colab GPU: 1,070.1 s per epoch over 20,000 examples, about 0.054 s per example
+  (train seconds ÷ examples). The CPU-based estimate earlier in this document was about 24 CPU-hours per
+  epoch.
 
 ## Benchmark table — pending GPU run
 
