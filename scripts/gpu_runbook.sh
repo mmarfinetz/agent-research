@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # GPU runbook for the Viability World II LLM policy (docs/V2_LLM_POLICY.md).
 #
-# Not yet run on a GPU by its author. Run on a Linux machine with one NVIDIA GPU, from the repo root:
+# Phase 2 steps were run on Colab on 2026-12-13. On Colab, mount Drive first (see "copy results to Google
+# Drive" below) so results survive the runtime. Run on a Linux machine with one NVIDIA GPU, from the repo root:
 #   bash scripts/gpu_runbook.sh            # all steps
 #   STEPS="tests bench" bash scripts/gpu_runbook.sh
 #
@@ -18,6 +19,48 @@ mkdir -p "$OUT"
 PY="$VENV/bin/python"
 
 has_step() { [[ " $STEPS " == *" $1 "* ]]; }
+
+# ---------------------------------------------------------------- copy results to Google Drive
+# Colab's local disk is lost when the runtime ends (Phase 2 files were lost this way), so after every step,
+# and on exit (including a failing step), runs/ is copied to Drive. Mount Drive first, in a notebook cell:
+#   from google.colab import drive; drive.mount('/content/drive')
+# DRIVE_DIR: destination root (default /content/drive/MyDrive/agent-research-runs). Set DRIVE_DIR="" to turn
+# copying off. Each invocation gets its own folder <UTC start>_<commit>, so runs never overwrite each other.
+DRIVE_DIR="${DRIVE_DIR-/content/drive/MyDrive/agent-research-runs}"
+RUN_STAMP="$(date -u +%Y%m%dT%H%M%SZ)_$(git rev-parse --short HEAD 2>/dev/null || echo nogit)"
+DRIVE_DEST=""
+if [[ -n "$DRIVE_DIR" ]]; then
+  if [[ -d "$(dirname "$DRIVE_DIR")" ]]; then
+    DRIVE_DEST="$DRIVE_DIR/$RUN_STAMP"
+    mkdir -p "$DRIVE_DEST"
+    echo "== results will be copied to $DRIVE_DEST after every step =="
+  else
+    echo "WARNING: $(dirname "$DRIVE_DIR") not found (Drive not mounted?); results stay on local disk only." >&2
+    echo "         Mount it in a notebook cell, or set DRIVE_DIR=\"\" to silence this." >&2
+  fi
+fi
+COMPLETED_STEPS=""
+
+sync_to_drive() {  # $1: step name (or "exit")
+  [[ -z "$DRIVE_DEST" ]] && return 0
+  [[ "$1" != "exit" ]] && COMPLETED_STEPS="$COMPLETED_STEPS $1"
+  mkdir -p runs
+  {
+    echo "commit: $(git rev-parse HEAD 2>/dev/null || echo unknown)"
+    echo "uncommitted changes: $(git status --porcelain 2>/dev/null | wc -l)"
+    echo "steps requested: $STEPS"
+    echo "steps completed:$COMPLETED_STEPS"
+    echo "last sync: $(date -u +%Y-%m-%dT%H:%M:%SZ) after: $1"
+  } > runs/drive_manifest.txt
+  if command -v rsync >/dev/null 2>&1; then
+    rsync -a runs/ "$DRIVE_DEST/runs/" || echo "WARNING: copy to Drive failed after $1" >&2
+  else
+    mkdir -p "$DRIVE_DEST/runs" && cp -a runs/. "$DRIVE_DEST/runs/" || echo "WARNING: copy to Drive failed after $1" >&2
+  fi
+  echo "== copied runs/ to $DRIVE_DEST (after $1) =="
+}
+trap 'sync_to_drive exit' EXIT
+
 
 # GNU time (/usr/bin/time -v: wall clock and peak memory) is used by the lineage steps; install it up front.
 if [[ ! -x /usr/bin/time ]]; then
@@ -42,17 +85,20 @@ EOF
   nvidia-smi | tee "$OUT/nvidia_smi.txt"
   # Download model once (also confirms the name resolves).
   "$PY" -c "from huggingface_hub import snapshot_download; print(snapshot_download('$MODEL'))"
+  sync_to_drive env
 fi
 
 if has_step cpu_tests; then
   echo "== full unittest suite (CPU tests + GPU tests) in the LLM env =="
   "$PY" -m unittest discover -s tests -v 2>&1 | tee "$OUT/unittest_all.log" | tail -n 5
+  sync_to_drive cpu_tests
 fi
 
 if has_step tests; then
   echo "== GPU tests only =="
   "$PY" -m unittest discover -s tests -p "test_v2_llm_gpu.py" -v 2>&1 | tee "$OUT/unittest_gpu.log" | tail -n 5
   cat "$OUT/agreement.json" "$OUT/lifecycle.json" || true
+  sync_to_drive tests
 fi
 
 if has_step bench; then
@@ -61,6 +107,7 @@ if has_step bench; then
       --out "$OUT/bench.json" 2>&1 | tee "$OUT/bench.log"
   "$PY" analysis/bench_llm_policy.py --backend vllm --pops 16 --steps 60 --warmup 5 \
       --section-order observation_first --out "$OUT/bench_vllm_obs_first.json" 2>&1 | tee "$OUT/bench_obs_first.log"
+  sync_to_drive bench
 fi
 
 if has_step probe; then
@@ -69,23 +116,27 @@ if has_step probe; then
   cp analysis/llm_probe/states.json "$OUT/probe/states.json"
   "$PY" analysis/llm_competence_probe.py --stage score --dtype bfloat16 --device cuda --tag gpu_qwen15_bf16 \
       --out-dir "$OUT/probe" 2>&1 | tee "$OUT/probe.log"
+  sync_to_drive probe
 fi
 
 if has_step bc_timing; then
   echo "== behaviour-cloning step timing (LoRA r8 q,v; bf16; batch 1) =="
   "$PY" analysis/llm_bc_step_timing.py --device cuda --dtypes bfloat16 --n 8 --out "$OUT/bc_step_timing.json" \
       2>&1 | tee "$OUT/bc_timing.log"
+  sync_to_drive bc_timing
 fi
 
 if has_step smoke; then
   echo "== smoke lineage run (vLLM + LoRA genomes) =="
   /usr/bin/time -v "$PY" -m agents.runner --config configs/v2_2_llm_lora_smoke.yaml \
       2>&1 | tee "$OUT/smoke.log"
+  sync_to_drive smoke
 fi
 
 if has_step summary; then
   echo "== smoke-run log summary =="
   "$PY" scripts/summarize_llm_smoke.py runs/v2_2/llm_lora_smoke | tee "$OUT/smoke_summary.json"
+  sync_to_drive summary
 fi
 
 if has_step bc_data; then
@@ -93,11 +144,13 @@ if has_step bc_data; then
   "$PY" analysis/llm_bc_data.py --out runs/bc_data --manifest-copy "$OUT/bc_data_manifest.json" 2>&1 | tee "$OUT/bc_data.log"
   # analysis/llm_bc/manifest.json (committed) records the SHA-256 of the files generated by the author.
   "$PY" -c 'import json; a=json.load(open("analysis/llm_bc/manifest.json")); b=json.load(open("runs/llm_gpu/bc_data_manifest.json")); [print(s, "sha256 matches committed manifest:", a["splits"][s]["sha256"]==b["splits"][s]["sha256"]) for s in ("train","val")]'
+  sync_to_drive bc_data
 fi
 
 if has_step bc_train; then
   echo "== behaviour-cloning training (one shared LoRA, bf16, 1 epoch) =="
   "$PY" analysis/llm_bc_train.py --data runs/bc_data --out "$OUT/bc_adapter" --device cuda 2>&1 | tee "$OUT/bc_train.log"
+  sync_to_drive bc_train
 fi
 
 if has_step bc_probe; then
@@ -109,6 +162,7 @@ if has_step bc_probe; then
         --states-file "$f" --tag "bc_${f%.json}" --founder-base "$OUT/bc_adapter" --founder-sigma "$BC_FOUNDER_SIGMA" \
         2>&1 | tee -a "$OUT/bc_probe.log"
   done
+  sync_to_drive bc_probe
 fi
 
 if has_step bc_sigma; then
@@ -120,17 +174,20 @@ if has_step bc_sigma; then
         --tag "bc_sigma_$s" --founder-base "$OUT/bc_adapter" --founder-sigma "$s" --n-founders 3 --n-children 2 \
         2>&1 | tee -a "$OUT/bc_sigma.log"
   done
+  sync_to_drive bc_sigma
 fi
 
 if has_step bc_lineage; then
   echo "== short lineage run from BC founders (founder_sigma $BC_FOUNDER_SIGMA, 2 episodes = 400 steps) =="
   "$PY" -c "import json; c=json.load(open('configs/v2_2_llm_lora_bc_smoke.yaml')); c['harness']['genome']['founder_base']='$OUT/bc_adapter'; c['harness']['genome']['founder_sigma']=float('$BC_FOUNDER_SIGMA'); json.dump(c, open('$OUT/bc_lineage_config.json','w'), indent=2)"
   /usr/bin/time -v "$PY" -m agents.runner --config "$OUT/bc_lineage_config.json" 2>&1 | tee "$OUT/bc_lineage.log"
+  sync_to_drive bc_lineage
 fi
 
 if has_step bc_summary; then
   echo "== BC lineage-run log summary =="
   "$PY" scripts/summarize_llm_smoke.py runs/v2_2/llm_lora_bc_smoke | tee "$OUT/bc_lineage_summary.json"
+  sync_to_drive bc_summary
 fi
 
 # ---------------------------------------------------------------- heredity measurement (needs bc_adapter)
@@ -148,12 +205,14 @@ if has_step heredity_runs; then
     "$PY" -c "import json; c=json.load(open('configs/v2_2_llm_lora_bc_smoke.yaml')); c['seed']=int('$seed'); c['output_dir']='$dir'; c['run']={'episodes': 10}; g=c['harness']['genome']; g['founder_base']='$OUT/bc_adapter'; g['founder_sigma']=float('$sigma'); g['keep_adapter_files']=False; json.dump(c, open('$dir/config.json','w'), indent=2)"
     /usr/bin/time -v "$PY" -m agents.runner --config "$dir/config.json" 2>&1 | tee "$dir/runner.log"
   done
+  sync_to_drive heredity_runs
 fi
 
 if has_step heredity_score; then
   echo "== rebuild every genome from its seed chain and score it on the 200 probe states =="
   "$PY" analysis/llm_heredity_tv.py --stage score --runs $(ls -d $HER/sigma*_seed* ) --backend vllm --dtype bfloat16 \
       --batch-adapters 16 2>&1 | tee "$OUT/heredity_score.log"
+  sync_to_drive heredity_score
 fi
 
 if has_step heredity_report; then
@@ -164,6 +223,7 @@ if has_step heredity_report; then
   "$PY" analysis/lineage_run_report.py $(ls -d $HER/sigma*_seed*) --out "$OUT/heredity/lineage_report.csv" \
       | tee "$OUT/heredity/lineage_report.json"
   for d in $HER/sigma*_seed*; do echo "$d $(cat $d/genome_scoring.json | tr -d '\n ')"; done | tee "$OUT/heredity/scoring_times.txt"
+  sync_to_drive heredity_report
 fi
 
 # ---------------------------------------------------------------- BC epochs (the 1-epoch adapter is not touched)
@@ -185,4 +245,5 @@ if has_step bc_epochs; then
       "e2=$OUT/bc_adapter_e2:$OUT/probe_bc_epochs/bc_adapter_e2_summary.json" \
       "e3=$OUT/bc_adapter_e3:$OUT/probe_bc_epochs/bc_adapter_e3_summary.json" --out "$OUT/bc_epochs_report.csv" \
       | tee "$OUT/bc_epochs_report.json"
+  sync_to_drive bc_epochs
 fi

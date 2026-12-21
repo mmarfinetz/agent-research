@@ -313,6 +313,16 @@ Per-run ecology report (`analysis/lineage_run_report.py`):
 
 The runbook installs GNU time before any step if `/usr/bin/time` is missing.
 
+**Results are copied to Google Drive after every step.** After each step, and on exit including a failed
+step, the runbook copies `runs/` to `$DRIVE_DIR/<UTC start>_<commit>/runs/`. The default `DRIVE_DIR` is
+`/content/drive/MyDrive/agent-research-runs`, and it writes a `drive_manifest.txt` with the commit, the
+count of uncommitted changes, and the steps requested and completed. This was added because the Phase 2
+output files were lost with the Colab runtime.
+
+Drive must be mounted in a notebook cell first: `from google.colab import drive;
+drive.mount('/content/drive')`. If Drive is not mounted, the runbook warns and carries on;
+`DRIVE_DIR=""` turns copying off. Tested here with a stand-in folder, not on Colab.
+
 **Checked on CPU.**
 - The heredity pipeline ran end to end with the transformers backend in fp32: a 60-step LoRA lineage with a
   fake founder base and a scripted policy, 17 genomes rebuilt and scored on 2 states, all four pair types
