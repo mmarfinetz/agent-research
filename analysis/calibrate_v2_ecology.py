@@ -97,6 +97,12 @@ SENSITIVITY_KEYS = [
 INT_KEYS = {k for k, v in SEARCH_SPACE.items() if v[2] == "int"} | {"max_population", "episode_length",
                                                                     "food_patch_count", "num_agents", "max_age"}
 EPSILON_LEVELS = (0.0, 0.1, 0.2, 0.4)
+# BC-teacher proxy (policy name "teacherproxy"): CalibrationPolicy whose forage ceiling each agent (founder or
+# child) draws uniformly from these values, independent of its parent; no mutation. It stands in for the
+# behaviour-cloned LLM population (measured: same cap occupancy and births as the LLM runs on c044_r08).
+TEACHER_CEILINGS = (0.8, 0.9, 1.0, 1.1, 1.2, 1.3, 1.4, 1.5)
+TEACHER_TRAIT = {"founders": "mixture", "inherit": "mixture", "mixture": list(TEACHER_CEILINGS),
+                 "mutation_prob": 0.0, "invader": None}
 
 
 # ----------------------------------------------------------------------------- utilities
@@ -319,6 +325,9 @@ def simulate(env_config: Mapping[str, object], episodes: int, policy_name: str, 
     impairment policies, forage failure / perception dropout draw from their own RNG streams
     (``RandomState([seed, 3])`` / ``([seed, 4])``), so the action stream is the baseline's.
     """
+    if policy_name == "teacherproxy":
+        policy_name = "calibration"
+        trait = dict(TEACHER_TRAIT) if trait is None else trait
     env = ViabilityWorldV2(seed=seed, **dict(env_config))
     env.reset(seed=seed)
     policy = make_policy(policy_name)
@@ -650,6 +659,15 @@ def run_jobs(jobs: Sequence[Tuple], workers: int) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
+def relabel_competent(runs: pd.DataFrame, competent: str) -> pd.DataFrame:
+    """Rows of the competent policy (``--competent-policy``) get the role label "calibration" used by the
+    targets; the policy actually run is kept in ``policy_name``."""
+    runs = runs.copy()
+    runs["policy_name"] = runs["policy"]
+    runs.loc[runs.policy == competent, "policy"] = "calibration"
+    return runs
+
+
 # ----------------------------------------------------------------------------- scoring
 def aggregate(runs: pd.DataFrame, targets: Mapping[str, float]) -> pd.DataFrame:
     """Per-config aggregates and per-target misses (0 = met). Never blended into one score."""
@@ -676,6 +694,8 @@ def aggregate(runs: pd.DataFrame, targets: Mapping[str, float]) -> pd.DataFrame:
                 "cal_median_founders_alive_end": float(cal.founders_alive_end.median()),
                 "cal_mean_aged_death_fraction": float(cal.aged_death_fraction.mean())} if "ne" in cal else {}),
             "cal_births_per_1000_steps": float(cal.births_per_1000_steps.mean()),
+            **({"cal_starvation_share_of_deaths": float(cal.starvation_deaths.sum() / cal.deaths.sum())
+                if cal.deaths.sum() else float("nan")} if "starvation_deaths" in cal else {}),
             "cal_median_survival": float(cal.survival_steps.median()),
             "cal_mean_live_agent_steps": float(cal.live_agent_steps.mean()),
             "cal_max_live_agent_steps": float(cal.live_agent_steps.max()),
@@ -818,7 +838,8 @@ def stage_search(args, targets, out: Path) -> pd.DataFrame:
     rng = np.random.RandomState(args.search_rng)
     seeds = parse_seeds(args.search_seeds)
     coarse = {f"{args.tag}c{i:03d}": p for i, p in enumerate(latin_hypercube(args.n_coarse, rng))}
-    runs = run_jobs(jobs_for(coarse, ["calibration", "random"], seeds, args.horizon), args.workers)
+    runs = relabel_competent(run_jobs(jobs_for(coarse, [args.competent_policy, "random"], seeds, args.horizon),
+                                      args.workers), args.competent_policy)
     runs.to_csv(out / f"{args.tag}coarse_runs.csv", index=False)
     agg = rank(aggregate(runs, targets).merge(params_table(coarse), on="config_id"))
     agg.to_csv(out / f"{args.tag}coarse_configs.csv", index=False)
@@ -831,7 +852,8 @@ def stage_search(args, targets, out: Path) -> pd.DataFrame:
         for j in range(args.n_refine_per):
             refine[f"{row.config_id}_r{j:02d}"] = perturb(base, rng)
     new = {k: v for k, v in refine.items() if k not in coarse}
-    runs_r = run_jobs(jobs_for(new, ["calibration", "random"], seeds, args.horizon), args.workers)
+    runs_r = relabel_competent(run_jobs(jobs_for(new, [args.competent_policy, "random"], seeds, args.horizon),
+                                        args.workers), args.competent_policy)
     runs_r.to_csv(out / f"{args.tag}refine_runs.csv", index=False)
     all_runs = pd.concat([runs, runs_r], ignore_index=True)
     agg_r = rank(aggregate(all_runs[all_runs.config_id.isin(list(refine))], targets)
@@ -860,7 +882,8 @@ def stage_heldout(args, targets, out: Path) -> pd.DataFrame:
         configs[config_id] = json.loads(table[table.config_id == config_id].iloc[0].params_json)
         roles[config_id] = "reference"
     seeds = parse_seeds(args.heldout_seeds)
-    runs = run_jobs(jobs_for(configs, ["calibration", "random", "homeostatic"], seeds, args.horizon), args.workers)
+    runs = relabel_competent(run_jobs(jobs_for(configs, [args.competent_policy, "random", "homeostatic"], seeds,
+                                               args.horizon), args.workers), args.competent_policy)
     runs.to_csv(out / "heldout_runs.csv", index=False)
     agg = aggregate(runs, targets).merge(params_table(configs), on="config_id")
     agg.insert(1, "role", agg.config_id.map(roles))
@@ -895,7 +918,8 @@ def stage_sensitivity(args, targets, out: Path) -> pd.DataFrame:
                 value = min(int(round(value)), int(base.get("max_population", founders)))
             p[key] = int(round(value)) if key in INT_KEYS else float(round(value, 5))
             configs[f"{key}_{sign}"] = p  # deliberately no repair(): report what breaks
-    runs = run_jobs(jobs_for(configs, ["calibration", "random"], seeds, args.horizon), args.workers)
+    runs = relabel_competent(run_jobs(jobs_for(configs, [args.competent_policy, "random"], seeds, args.horizon),
+                                      args.workers), args.competent_policy)
     runs.to_csv(out / "sensitivity_runs.csv", index=False)
     agg = aggregate(runs, targets).merge(params_table(configs), on="config_id")
     agg.insert(1, "chosen_config_id", chosen_id)
@@ -1433,8 +1457,9 @@ def timeseries_for_chosen(args, out: Path) -> None:
     pop_rows, div_rows = [], []
     fractions = np.linspace(0.05, 1.0, 20)
     for policy in ("calibration", "random", "homeostatic"):
+        run_name = args.competent_policy if policy == "calibration" else policy
         for seed in seeds:
-            log = simulate(env_config, episodes, policy, seed, horizon=args.horizon)
+            log = simulate(env_config, episodes, run_name, seed, horizon=args.horizon)
             live = np.zeros(args.horizon)
             live[: len(log["live_after"])] = log["live_after"]
             for step in range(0, args.horizon, 10):
@@ -1456,7 +1481,7 @@ def turnover_diagnostics(args, out: Path) -> pd.DataFrame:
     env_config, episodes = build_env_config(params, args.horizon)
     rows = []
     for seed in parse_seeds(args.heldout_seeds):
-        log = simulate(env_config, episodes, "calibration", seed, horizon=args.horizon)
+        log = simulate(env_config, episodes, args.competent_policy, seed, horizon=args.horizon)
         lineage = log["lineage"]
         founders = [r for r in lineage.values() if r["generation"] == 0]
         dead_life = [r["death_step"] - r["birth_step"] for r in lineage.values() if r["death_step"] is not None]
@@ -1539,7 +1564,8 @@ def write_calibrated_config(args, out: Path, path: Path) -> None:
         "_comment": (
             "Viability World II calibrated baseline (scripted calibration only; see docs/V2_CALIBRATION_MEMO.md). "
             f"Chosen candidate {chosen_id} from analysis/calibrate_v2_ecology.py. Calibrated against "
-            "CalibrationPolicy, RandomPolicy and HomeostaticPolicy; LLM agents may need retuning."
+            f"{'the BC-teacher proxy (CalibrationPolicy, per-agent forage ceiling ~ U{0.8..1.5})' if args.competent_policy == 'teacherproxy' else 'CalibrationPolicy'}"
+            ", RandomPolicy and HomeostaticPolicy; LLM agents may need retuning."
         ),
         "seed": 0,
         "output_dir": "runs/v2_1/calibrated_baseline",
@@ -1552,7 +1578,8 @@ def write_calibrated_config(args, out: Path, path: Path) -> None:
         },
         "policy": {"name": "calibration", "kwargs": {}},
         "run": {"episodes": episodes},
-        "calibration": {"horizon_steps": args.horizon, "candidate_id": chosen_id, "params": params},
+        "calibration": {"horizon_steps": args.horizon, "candidate_id": chosen_id, "params": params,
+                        "competent_policy": args.competent_policy},
     }
     path.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
 
@@ -1563,6 +1590,8 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
                         default="all")
     parser.add_argument("--space", choices=["round1", "round2"], default="round1",
                         help="round2 adds num_agents (4-8), max_age (>= 3 * birth_cooldown) and caps 8-24")
+    parser.add_argument("--competent-policy", choices=["calibration", "teacherproxy"], default="calibration",
+                        help="policy that the targets T1-T6 are measured on (round 3: teacherproxy)")
     parser.add_argument("--reference-configs", default="",
                         help="comma-separated csv:config_id entries evaluated on held-out seeds but never chosen")
     parser.add_argument("--search-seeds", default="0-9")

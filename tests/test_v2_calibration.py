@@ -366,6 +366,21 @@ class TestHeredityControls(unittest.TestCase):
             simulate(env_config, episodes, "calibration", 3, horizon=50, trait={"founders": "mixture", "inherit": "mixture"})
 
 
+class TestTeacherProxyPolicy(unittest.TestCase):
+    def test_teacherproxy_is_calibration_with_the_ceiling_mixture(self):
+        from analysis.calibrate_v2_ecology import TEACHER_TRAIT, relabel_competent
+
+        env_config, episodes = build_env_config(PARAMS, 300)
+        a = simulate(env_config, episodes, "teacherproxy", 4, horizon=300)
+        b = simulate(env_config, episodes, "calibration", 4, horizon=300, trait=dict(TEACHER_TRAIT))
+        self.assertEqual(json.dumps(a["lineage"], sort_keys=True), json.dumps(b["lineage"], sort_keys=True))
+        self.assertTrue(set(a["trait"]["ceilings"].values()) <= set(TEACHER_TRAIT["mixture"]))
+        runs = pd.DataFrame({"policy": ["teacherproxy", "random"], "x": [1, 2]})
+        out = relabel_competent(runs, "teacherproxy")
+        self.assertEqual(list(out.policy), ["calibration", "random"])
+        self.assertEqual(list(out.policy_name), ["teacherproxy", "random"])
+
+
 class TestSurrogatePolicy(unittest.TestCase):
     def test_probabilities_follow_spec(self):
         from analysis.calibrate_v2_ecology import SurrogatePolicy
