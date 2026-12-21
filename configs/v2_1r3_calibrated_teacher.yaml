@@ -1,0 +1,86 @@
+{
+  "_comment": "Viability World II calibrated baseline (scripted calibration only; see docs/V2_CALIBRATION_MEMO.md). Chosen candidate c134_r00 from analysis/calibrate_v2_ecology.py. Calibrated against the BC-teacher proxy (CalibrationPolicy, per-agent forage ceiling ~ U{0.8..1.5}), RandomPolicy and HomeostaticPolicy; LLM agents may need retuning.",
+  "seed": 0,
+  "output_dir": "runs/v2_1/calibrated_baseline",
+  "env": {
+    "condition": "shared_regen",
+    "grid_size": 6,
+    "num_agents": 4,
+    "max_steps": 400,
+    "obs_radius": 2,
+    "food_density": 0.5,
+    "initial_energy": 0.85,
+    "max_energy": 1.5,
+    "setpoint": 0.8,
+    "death_threshold": 0.0,
+    "metabolic_cost": 0.0273,
+    "food_gain": 0.5454,
+    "regen_base": 12,
+    "shared_regen_gamma": 1.5,
+    "consumption_window": 25,
+    "share_amount": 0.12,
+    "share_overhead": 0.01,
+    "share_idle_cost": 0.0025,
+    "message_mode": "symbol",
+    "num_symbols": 4,
+    "message_cost": 0.0048,
+    "message_radius": 2,
+    "message_obs": true,
+    "births_enabled": true,
+    "max_population": 20,
+    "birth_threshold": 1.0391,
+    "birth_cost": 0.1871,
+    "child_endowment": 0.5668,
+    "birth_cooldown": 37,
+    "child_initial_cooldown": 28,
+    "observe_kinship": false,
+    "consumption_normalizer": "founders",
+    "food_patch_background_scale": 0.5297,
+    "food_patch_boost": 1.7749,
+    "food_patch_count": 3,
+    "max_age": 228
+  },
+  "harness": {
+    "memory_length": 8,
+    "memory_inheritance": "copy_parent",
+    "genome": {
+      "dim": 8,
+      "init_scale": 1.0,
+      "sigma": 0.05
+    },
+    "render": {
+      "include_rules": true
+    }
+  },
+  "policy": {
+    "name": "calibration",
+    "kwargs": {}
+  },
+  "run": {
+    "episodes": 5
+  },
+  "calibration": {
+    "horizon_steps": 2000,
+    "candidate_id": "c134_r00",
+    "params": {
+      "birth_cooldown": 37,
+      "birth_cost": 0.1871,
+      "birth_threshold": 1.0391,
+      "child_endowment": 0.5668,
+      "child_initial_cooldown": 28,
+      "episode_length": 400,
+      "food_density": 0.5,
+      "food_gain": 0.5454,
+      "food_patch_background_scale": 0.5297,
+      "food_patch_boost": 1.7749,
+      "food_patch_count": 3,
+      "max_age": 228,
+      "max_population": 20,
+      "message_cost": 0.0048,
+      "metabolic_cost": 0.0273,
+      "num_agents": 4,
+      "regen_base": 12
+    },
+    "competent_policy": "teacherproxy"
+  }
+}

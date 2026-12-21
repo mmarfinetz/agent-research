@@ -609,3 +609,95 @@ for st in sensitivity outputs graded; do python analysis/calibrate_v2_ecology.py
 ```
 
 Round-1 targets (founder-lineage T6) can be reproduced with `--targets-json '{"diversity_metric": "founder"}'`.
+
+# Round 3: retune with the BC-teacher proxy as the competent policy
+
+**Why.** Under competent policies, c044_r08 binds at the population cap. The LLM runs (Phase 2, σ 0.02),
+the BC-teacher proxy and CalibrationPolicy at ceiling 1.2 all spent about 89% of steps at the cap, so T4
+and T5 failed. The proxy predicted the LLM ecology on c044_r08: 0.887 of steps at the cap and 89.9 births
+per 1,000 steps, against 0.887 and 89.9 for the LLM runs. Round 3 therefore measures T1–T6 on the proxy
+instead of on CalibrationPolicy at ceiling 1.5.
+
+**Method.** Unchanged from round 2 except the competent policy (`--competent-policy teacherproxy`):
+- the proxy is CalibrationPolicy with each agent's forage ceiling drawn uniformly from 0.8–1.5;
+- same seven targets, round-2 search space, search seeds 0–9;
+- 150 coarse configs (search RNG 3), then the top 5 × 12 refinements;
+- held-out seeds 1000–1019, 2,000 steps;
+- c044_r08 evaluated as a reference (never eligible).
+
+The starvation share of deaths is now reported with the targets; it is not a target. Outputs are in
+`analysis/calibration_v2/round3_teacher/`; the chosen config is written to
+`configs/v2_1r3_calibrated_teacher.yaml`.
+
+**Search.** 15 of 150 coarse configs met all 7 targets on search seeds; after refinement, 35 of 65.
+
+**Held-out (seeds 1000–1019; "competent" = BC-teacher proxy).**
+
+| | c134_r00 (chosen) | c134_r05 | c042_r08 | c044_r08 (reference) |
+|---|---|---|---|---|
+| targets met | **7/7** | 7/7 | 6/7 | 5/7 |
+| T1 extinction (competent) | 0.00 | 0.05 | 0.10 | 0.00 |
+| T2 median max generation | 24.5 | 21.5 | 28.0 | 17.0 |
+| T3/T4 mean population fraction | 0.613 | 0.592 | 0.531 | 0.984 |
+| T5 fraction of steps at cap | 0.017 | 0.015 | 0.009 | 0.887 |
+| T6 median depth-3 lineages at 50% | 9.0 | 6.0 | 6.5 | 14.0 |
+| T7 RandomPolicy extinction | 1.00 | 1.00 | 1.00 | 0.95 |
+| HomeostaticPolicy extinction | 1.00 | 1.00 | 1.00 | 1.00 |
+| births / 1000 steps (competent) | 161.1 | 133.8 | 195.9 | 89.9 |
+| starvation share of deaths (competent) | **0.89** | 0.94 | 0.87 | 0.20 |
+| aged-death fraction (competent) | 0.11 | 0.06 | 0.13 | 0.80 |
+| median Ne | 10.5 | 6.4 | 8.6 | 29.0 |
+| live agent-steps per run, mean (max) | 24,529.7 (27,773) | 18,933.0 (21,832) | 25,506.6 (32,975) | 39,330.6 (39,574) |
+
+The chosen config is first under the fixed ranking, with min margin 0.93.
+
+More on c134_r00 under the proxy:
+- mean live 12.27 and mean completed lifespan 75.2;
+- 326 agents ever per run on average; median lifespan of the dead 50.9;
+- no founder alive at the end.
+
+RandomPolicy dies out in every run (median survival 95.5 steps); HomeostaticPolicy dies out by step 229
+(age limit 228).
+
+**What changed (c044_r08 → c134_r00).**
+- Metabolic cost 0.012 → 0.0273.
+- Food: density 0.4279 → 0.5 (the top of the search range), gain 0.5163 → 0.5454, regen_base 7 → 12;
+  3 patches with boost 1.77 and background 0.53, against 2 patches with 2.75 and 0.82.
+- Births: threshold 0.9898 → 1.0391, cost 0.1566 → 0.1871, endowment 0.3911 → 0.5668, cooldown 42 → 37,
+  child cooldown 35 → 28.
+- Population and episodes: max_age 261 → 228, founders 7 → 4, episode length 200 → 400; cap unchanged
+  at 20.
+
+**Reading (measured).**
+- Under the proxy, c134_r00 keeps the population off the cap (1.7% of steps) and at 61% of capacity on
+  average.
+- Deaths are mostly starvation (89%) rather than age (80% age on c044_r08). Survival now depends on
+  foraging, which is what selection would need.
+- Turnover is faster (161 births per 1,000 steps, 24.5 generations), but Ne is lower (10.5 against 29.0).
+  Whether selection becomes detectable here has **not** been tested; that is the next CPU step (invasion
+  and heritable-ceiling tests on c134_r00).
+
+**Sensitivity (±20% one at a time, search seeds 0–9, proxy).**
+- 25 of 26 variants keep all 7 targets.
+- The only break is `birth_cost` +20%: 6/7, with extinction 0.10, at the T1 threshold.
+- Starvation share stays between 0.84 and 0.93 across all variants.
+- Fraction of steps at the cap peaks at 0.219 (`max_population` −20%) and 0.121 (`metabolic_cost` −20%),
+  both under T5's 0.25.
+
+**Limitations.**
+- The proxy matched the LLM on c044_r08 only. Whether the BC-trained LLM still matches it on c134_r00 needs a
+  short GPU run.
+- `food_density` sits at the search-space bound.
+- At about 24,500 live agent-steps per run, LLM runs on c134_r00 would cost roughly 640 s of runner time each
+  at the Phase 2 rate of 0.026 s per agent-step (c044_r08 prompts). This is arithmetic, not a measurement.
+- c044_r08 remains the working baseline until the researcher chooses to switch.
+
+**Compute (4 CPU workers).** Search 1,549.2 s, held-out 113.2 s, sensitivity 323.2 s, outputs 194.8 s.
+
+```
+O=analysis/calibration_v2/round3_teacher; C="--space round2 --competent-policy teacherproxy --search-seeds 0-9 --heldout-seeds 1000-1019 --horizon 2000 --workers 4 --output-dir $O"
+python analysis/calibrate_v2_ecology.py --stage search $C --n-coarse 150 --top-k 5 --n-refine-per 12 --search-rng 3
+python analysis/calibrate_v2_ecology.py --stage heldout $C --candidate-files refine_configs.csv --reference-configs analysis/calibration_v2/round2/refine_configs.csv:c044_r08
+python analysis/calibrate_v2_ecology.py --stage sensitivity $C
+python analysis/calibrate_v2_ecology.py --stage outputs $C --config-out configs/v2_1r3_calibrated_teacher.yaml
+```
