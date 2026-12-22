@@ -6,12 +6,14 @@ Code: `agents/genome_lora.py`, `agents/llm_policy.py`, `agents/policy.py` (`LLML
 `scripts/gpu_runbook.sh`, `scripts/summarize_llm_smoke.py`, `configs/v2_2_llm_lora_smoke.yaml`.
 Optional dependencies: `requirements-llm.txt`.
 
-**Verification status.** The machine this was built on has no GPU. Everything below marked *measured*
-was run on CPU, an Intel Xeon @ 2.10 GHz with 4 threads, AVX-512 and AMX-bf16, and 15.7 GB RAM, with the
-real Qwen2.5-1.5B-Instruct weights. Every GPU path is **unverified** until `scripts/gpu_runbook.sh` is run:
-vLLM on CUDA, the GPU agreement/lifecycle/smoke tests, the benchmark table, GPU timing of the probe and of
-BC training, and the smoke run. Those sections say "pending GPU run". No GPU speed, memory or agreement figure
-appears here.
+**Verification status.** The machine this was built on has no GPU. Unless a section says otherwise, everything
+marked *measured* was run on CPU, an Intel Xeon @ 2.10 GHz with 4 threads, AVX-512 and AMX-bf16, and 15.7 GB
+RAM, with the real Qwen2.5-1.5B-Instruct weights.
+
+- **Run on a Colab GPU (2026-12-13), results in "Phase 2 results":** BC training for 1, 2 and 3 epochs, the
+  probe of those adapters, and eight 2,000-step LoRA lineages with genome scoring through vLLM.
+- **No results recorded here yet:** the GPU agreement and lifecycle tests, the `bench` benchmark, engine memory,
+  the founder_sigma re-sweep, the smoke runs, and any LLM run on c134_r00. Those sections say so.
 
 **Hardware change.** All CPU timings in this document were measured on the first VM: Xeon @ 2.10 GHz with
 AMX-bf16. This session's VM was later replaced by a Xeon @ 2.80 GHz with AVX-512 but no AMX and no
@@ -198,17 +200,17 @@ By energy bin:
 ## Behaviour-cloning warm start (trained on Colab; results under "Phase 2 results")
 
 Goal: founders that forage, move toward food and reproduce from generation 0, with heritable variation
-around that competence. Model: Qwen2.5-1.5B-Instruct. Data are generated and checked. Training, probing
-and the lineage run are GPU runbook steps and have **not** been run.
+around that competence. Model: Qwen2.5-1.5B-Instruct. Data are generated and checked. Training, the adapter
+probe and the heredity lineages were run on Colab on 2026-12-13 (see "Phase 2 results").
 
 | Piece | File | Status |
 |---|---|---|
 | Data generation | `analysis/llm_bc_data.py` → `runs/bc_data/{train,val}.jsonl`; manifest committed as `analysis/llm_bc/manifest.json` | **run on CPU** (423.9 s); deterministic (two small repeated runs gave identical bytes) |
-| Training | `analysis/llm_bc_train.py` → `runs/llm_gpu/bc_adapter/` + `bc_metrics.json` | code-path unit test only (tiny random model, 2 steps); refuses CPU without `--allow-cpu` |
+| Training | `analysis/llm_bc_train.py` → `runs/llm_gpu/bc_adapter/` + `bc_metrics.json` | **run on Colab** for 1, 2 and 3 epochs (see "BC epochs"); code path also unit-tested on CPU (tiny random model, 2 steps); refuses CPU without `--allow-cpu` |
 | Founders = BC + noise | `LoRAGenomeBackend(founder_base=…)` (`harness.genome.founder_base`) | implemented and tested: founder = BC + seed-chain noise; σ = 0 gives exactly BC; SHA-256 in each founder payload; rank, alpha, keys or shape mismatch raises |
-| Probe of BC adapter and founders | `analysis/llm_competence_probe.py --founder-base` (scores `base`, `bc`, founders, children; TV vs BC) | pending GPU run |
-| founder_sigma re-sweep | runbook `bc_sigma`: σ ∈ {0.005, 0.01, 0.02, 0.04}, 3 founders + 2 children each | pending GPU run |
-| Short lineage run | `configs/v2_2_llm_lora_bc_smoke.yaml` (2 episodes = 400 steps); runbook `bc_lineage` sets `BC_FOUNDER_SIGMA` | pending GPU run; config checked on CPU with a fake adapter and a scripted policy (founders built from the adapter; births occur) |
+| Probe of BC adapter and founders | `analysis/llm_competence_probe.py --founder-base` (scores `base`, `bc`, founders, children; TV vs BC) | BC adapters probed on Colab (see "BC epochs"); no founder, child or TV-vs-BC results recorded here |
+| founder_sigma re-sweep | runbook `bc_sigma`: σ ∈ {0.005, 0.01, 0.02, 0.04}, 3 founders + 2 children each | no results recorded here; the heredity lineages used σ 0.01 and 0.02 |
+| Short lineage run | `configs/v2_2_llm_lora_bc_smoke.yaml` (1 episode = 400 steps on c134_r00); runbook `bc_lineage` sets `BC_FOUNDER_SIGMA` | no results recorded here; eight longer lineages were run on c044_r08 (see "Phase 2 results"); config checked on CPU with a fake adapter and a scripted policy (founders built from the adapter; births occur) |
 
 Runbook order: `bc_data → bc_train → bc_probe → bc_sigma → choose BC_FOUNDER_SIGMA → bc_lineage → bc_summary`.
 
@@ -287,7 +289,7 @@ scripted prior, not the model's own competence. That should be stated in any pap
 | Training, CPU fp32 | 15.85 s / example measured | ≈ 88 CPU-hours |
 | Validation forward, 2,000 examples, bf16 | 1.94 s / example measured | ≈ 1.1 CPU-hours |
 | Probe of the BC adapter + 3 founders, 200 states, bf16 | about 2.0 s / state / model, measured in the probe | 4 × 200 × 2.0 s ≈ 0.45 CPU-hours |
-| Training on GPU | arithmetic, not a measurement: 2 × 1.31e9 non-embedding params × 1,090 tokens × 2.2 (train/forward ratio measured on CPU) ≈ 6.3e12 FLOP / example, ≈ 1.3e17 FLOP for 20,000 | GPU-hours = 20,000 × (s / example from the runbook's `bc_timing` step) / 3600; **pending GPU run** |
+| Training on GPU | arithmetic, not a measurement: 2 × 1.31e9 non-embedding params × 1,090 tokens × 2.2 (train/forward ratio measured on CPU) ≈ 6.3e12 FLOP / example, ≈ 1.3e17 FLOP for 20,000 | GPU-hours = 20,000 × (s / example from the runbook's `bc_timing` step) / 3600; measured since on Colab: 1,070.1 s per epoch, about 0.054 s per example, or 0.30 GPU-hours |
 
 
 ## Heredity measurement and BC epochs (runbook steps; run on Colab 2026-12-13, results below)
@@ -328,7 +330,8 @@ drive.mount('/content/drive')`. If Drive is not mounted, the runbook warns and c
   fake founder base and a scripted policy, 17 genomes rebuilt and scored on 2 states, all four pair types
   formed, bootstrap summary written. The numbers are not meaningful.
 - Pair construction, TV and bootstrap have unit tests.
-- **Not checked here:** the script's vLLM path, the heredity runs themselves, and the epoch training.
+- **Not checked on CPU:** the script's vLLM path, the heredity runs themselves, and the epoch training. These ran
+  on Colab (see "Phase 2 results").
 
 The scripted comparison for the LLM runs' cap occupancy and births (BC-teacher proxy, CPU) is in
 V2_CALIBRATION_MEMO.md: 0.887 of steps at the cap and 89.9 births per 1,000 steps, on 20 held-out seeds.
@@ -477,33 +480,35 @@ states; the 25-state reproduce set was not used.
 The estimates are arithmetic, not measurements: Phase 2 A100 rates (0.026 s per agent-step, 3.3 s per genome,
 1,070 s per BC epoch) times the proxy's c134 run sizes (24,530 agent-steps and 326 agents per run).
 
-## Benchmark table — pending GPU run
+## Benchmark table — no results recorded yet
 
 `analysis/bench_llm_policy.py --backend both --pops 4,8,16` measures steps/s, s per agent-step, peak GPU
-memory, prefix-cache hit rate and label mass for both backends. That is the runbook's `bench` step. No GPU
-numbers exist yet.
+memory, prefix-cache hit rate and label mass for both backends. That is the runbook's `bench` step. It has no
+results here yet. For the speed of the vLLM lineage runs, see "Cost" under "Phase 2 results".
 
-## GPU-hour estimate — inputs measured, throughput pending
+## GPU-hour estimate
 
 GPU-hours per lineage run = (live agent-steps per run) × (s per agent-step on the GPU) / 3600.
 - Live agent-steps per run (measured, CalibrationPolicy on c044_r08, held-out seeds 1000–1019, 2,000
   steps): mean 23,464.2, max 27,845.
-- s per agent-step on the GPU: **not measured.** The bench writes `gpu_hours_per_run_at_mean_agent_steps`
-  and `_at_max_agent_steps` from its own measurement.
+- s per agent-step on the GPU: 0.0259–0.0264, measured on the eight Phase 2 lineages. Those runs used about
+  39,300–39,500 agent-steps each, or 0.28–0.29 GPU-hours, before scoring.
+- The bench step has not been reported. It writes `gpu_hours_per_run_at_mean_agent_steps` and
+  `_at_max_agent_steps` from its own measurement.
 - An LLM population need not match CalibrationPolicy's agent-steps. A population that starves early runs
   fewer; one held at the cap of 20 runs up to 40,000.
 
-## Smoke run — pending GPU run
+## Smoke run — no results recorded yet
 
-`configs/v2_2_llm_lora_smoke.yaml`: c044_r08 ecology, LoRA genomes, `memory_first`, vLLM bf16,
-`max_loras` = `max_population` = 20, 5 episodes (1,000 steps). `scripts/summarize_llm_smoke.py` reports
-births, deaths, generations, label mass, entropy, adapter counts and wall clock. Given the probe below, expect
-founders to starve unless a warm start is used.
+`configs/v2_2_llm_lora_smoke.yaml`: c134_r00 ecology, LoRA genomes, `memory_first`, vLLM bf16,
+`max_loras` = `max_population` = 20, 3 episodes (1,200 steps). `scripts/summarize_llm_smoke.py` reports
+births, deaths, generations, label mass, entropy, adapter counts and wall clock. Given the competence probe
+above, expect founders to starve unless a warm start is used.
 
 ## Limitations and unverified paths
 
-- Unverified: everything on CUDA, including vLLM bf16 agreement (GPU test tolerance 0.02 in probability against
-  a same-dtype reference), engine memory at `max_loras` 20, throughput, and the smoke run.
+- Not verified on a GPU: vLLM bf16 agreement (GPU test tolerance 0.02 in probability against a same-dtype
+  reference), engine memory at `max_loras` 20, benchmark throughput, and the smoke run.
 - vLLM gives no hidden-state capture. Capture uses the reference backend.
 - CPU agreement was measured in fp32 only. bf16 agreement will be looser.
 - The competence probe uses 200 + 25 states from CalibrationPolicy runs. LLM-driven states may differ:
