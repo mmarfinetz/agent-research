@@ -14,5 +14,13 @@
  "outputs": {
   "wall_clock_seconds": 194.8,
   "workers": 4
+ },
+ "commons": {
+  "wall_clock_seconds": 637.6,
+  "workers": 4
+ },
+ "followups": {
+  "wall_clock_seconds": 46.9,
+  "workers": 4
  }
 }

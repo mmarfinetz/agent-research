@@ -701,3 +701,85 @@ python analysis/calibrate_v2_ecology.py --stage heldout $C --candidate-files ref
 python analysis/calibrate_v2_ecology.py --stage sensitivity $C
 python analysis/calibrate_v2_ecology.py --stage outputs $C --config-out configs/v2_1r3_calibrated_teacher.yaml
 ```
+
+## Round 3 selection test: heritable forage ceiling on c134_r00 (held-out seeds 1000-1019, 2,000 steps)
+
+Same tests and settings as the round-2 commons and heredity tests on c044_r08:
+- CalibrationPolicy with a heritable ceiling, restrained 0.8 against greedy 1.5;
+- mutation probability 0.05, step 0.05;
+- invasion converts 10% of live agents (at least 1) at step 200;
+- 20 seeds per condition.
+
+Files are `commons_*`, `invasion_*` and `heredity_*` in `analysis/calibration_v2/round3_teacher/`
+(637.6 s + 46.9 s on 4 workers). No ecology parameter was changed.
+
+### Forage-ceiling sweep (monomorphic)
+
+| Ceiling | Extinct runs | Mean live | Frac. steps at cap | Completed lifespan | Starvation share | Wasted food / run (share of gain) | Offspring / completed life |
+|---|---|---|---|---|---|---|---|
+| 0.8 | 0/20 | 15.46 | 0.105 | 84.1 | 0.864 | 0.0 (0.000) | 0.996 |
+| 1.0 | 0/20 | 14.99 | 0.080 | 78.2 | 0.874 | 1.9 (0.002) | 0.990 |
+| 1.2 | 0/20 | 13.72 | 0.027 | 74.7 | 0.881 | 63.9 (0.068) | 0.988 |
+| 1.4 | 0/20 | 11.20 | 0.002 | 73.1 | 0.883 | 201.5 (0.220) | 0.985 |
+| 1.5 | 4/20 | 4.06 | 0.000 | 67.8 | 0.941 | 352.2 (0.583) | 0.951 |
+
+The full table (0.8–1.5 in steps of 0.1) is in `commons_sweep_summary.csv`. Population falls steadily as the
+ceiling rises. Unlike c044_r08, it never sits at the cap at low ceilings, and the greediest population goes
+extinct in 4 of 20 runs.
+
+### Invasion test
+
+| | half/half | greedy invades restrained | restrained invades greedy | all restrained | all greedy |
+|---|---|---|---|---|---|
+| greedy fraction at start → end (mean) | 0.50 → 0.15 | 0.109 → 0.000 | 0.693 → 0.611 | 0 → 0 | 1 → 1 |
+| runs: greedy fixed / restrained fixed / coexist / extinct | 3 / **17** / 0 / 0 | 0 / **20** / 0 / 0 | 11 / 7 / 0 / 2 | 0 / 20 / 0 / 0 | 16 / 0 / 0 / 4 |
+| offspring per completed life, greedy / restrained | 0.953 / 1.001 | 0.810 / 0.967 | 0.973 / 0.995 | — / 0.995 | 0.973 / — |
+| pooled ratio greedy ÷ restrained | 0.952 | 0.837 | 0.977 | — | — |
+| runs where greedy has more offspring per completed life | 3 / 20 | 0 / 13 | 2 / 9 | — | — |
+| completed lifespan, greedy / restrained | 70.0 / 83.1 | 68.6 / 83.0 | 70.2 / 82.9 | — / 82.1 | 69.5 / — |
+| starvation share, greedy / restrained | 0.91 / 0.88 | 0.90 / 0.87 | 0.92 / 0.88 | — / 0.87 | 0.93 / — |
+| population: mean live | 12.85 | 15.12 | 7.70 | 15.40 | 5.02 |
+| population: completed lifespan | 80.6 | 83.3 | 72.3 | 82.3 | 68.4 |
+| population: wasted food / run | 99.7 | 11.1 | 245.5 | 0.0 | 329.0 |
+
+Mean greedy fraction over time:
+- half/half: 0.50, 0.39, 0.20, 0.17, 0.15 at steps 0, 200, 500, 1,000, 1,950.
+- greedy invading restrained: 0.109 at step 200, 0.072 at 500, 0.012 at 1,000, and 0 from step 1,500.
+- In the restrained-invades-greedy condition, a greedy population is small (mean live about 5). The 10%
+  conversion therefore produced a restrained start fraction of 0.31, not 0.10.
+
+**Against neutral drift.** Under neutrality a type fixes with probability equal to its starting frequency.
+These are binomial tail probabilities of the observed counts.
+- half/half: restrained fixed in 17 of 20 runs. Neutral 0.5 gives p = 0.0013 one-sided (0.0026 two-sided).
+- Greedy invader: lost in 20 of 20 runs, from a start fraction of 0.109. Neutral probability 0.100.
+- Restrained invader: fixed in 7 of 18 non-extinct runs, from 0.307. Neutral p(≥ 7) = 0.30, so no evidence.
+
+**Heredity controls on c134_r00.**
+- Inherited: pooled parent–offspring r = 0.9994, slope 0.998, 6,250 births.
+- Redrawn at random: r = −0.022, slope −0.023, 4,972 births.
+
+**Comparison with c044_r08 (round 2), same tests.**
+- half/half: 4 greedy / 2 restrained / 14 coexisting there, against 3 / 17 / 0 here.
+- The greedy invader persisted in 7/20 runs there and in 0/20 here.
+- Offspring per completed life was within 5% between types there (pooled ratios 0.95–1.00). Here it is
+  lower for greedy agents in every condition (0.84–0.98), and their lives are shorter (68.6–70.2 against
+  82.9–83.1).
+
+**Reading (measured).**
+- On c134_r00 the restrained type is favoured at both levels:
+  - individually: more offspring per completed life and longer lives;
+  - at the group level: larger populations and less waste.
+- In half/half populations it fixed in 17 of 20 runs, an outcome unlikely under drift (p = 0.0026,
+  two-sided).
+- Greed is no longer roughly neutral to the individual, as it was on c044_r08. The individual and group
+  interests now point the same way.
+- Births per step of lifetime (a derived ratio, not a measured fitness) are still higher for greedy agents
+  in half/half runs: 0.0136 against 0.0120. Their shorter lives outweigh it.
+- The 3/20 greedy fixations in half/half show that drift still matters at this population size (mean live
+  about 13).
+
+**Limits.**
+- Scripted two-type trait; one mutation setting; one invasion step and fraction.
+- The restrained-invades-greedy condition starts at 0.31, not 0.10, because greedy populations are small.
+  It gives no evidence either way.
+- The heritable-ceiling agents run CalibrationPolicy, not the BC-teacher proxy or the LLM.
