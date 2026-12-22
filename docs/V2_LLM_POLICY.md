@@ -477,6 +477,28 @@ states; the 25-state reproduce set was not used.
 The estimates are arithmetic, not measurements: Phase 2 A100 rates (0.026 s per agent-step, 3.3 s per genome,
 1,070 s per BC epoch) times the proxy's c134 run sizes (24,530 agent-steps and 326 agents per run).
 
+### Phase 3 attempt on 2026-12-22 (no results)
+
+The notebook was run at commit `612b716`, Drive folder `agent-research-runs/20261222T173003Z_612b716/`. It
+produced **no lineage data**:
+- Cell 4 restored the 1-epoch adapter.
+- Cell 5 left `.venv-llm` with a Python binary but no packages: no `versions.json` was written.
+- Cells 7–10 (pilot lineage, scoring, epoch training) each stopped within seconds on
+  `ModuleNotFoundError: No module named 'numpy'`. Their logs are in the Drive folder.
+
+The likely cause is a known Colab problem: `python3 -m venv` fails without `ensurepip` after creating
+`bin/python`. Cell 5's own output was not saved, so this is not confirmed.
+
+Fixes (commit after `612b716`):
+- the env step bootstraps pip with `get-pip.py` when the venv has none, and logs the full install to
+  `runs/llm_gpu/env.log`;
+- `requirements-llm.txt` lists numpy and pandas;
+- every non-env step runs a pre-flight import check and stops with a clear message;
+- notebook cell 5 prints ENVIRONMENT OK or FAILED, and a new cell 5b falls back to Colab's system Python.
+
+Tested here: the pre-flight check stops on an empty venv, and the `get-pip.py` bootstrap installs pip and
+then numpy and pandas into a pip-less venv. The full vLLM install was not tested here.
+
 ## Benchmark table — pending GPU run
 
 `analysis/bench_llm_policy.py --backend both --pops 4,8,16` measures steps/s, s per agent-step, peak GPU

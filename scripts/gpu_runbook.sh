@@ -63,6 +63,16 @@ sync_to_drive() {  # $1: step name (or "exit")
 }
 trap 'sync_to_drive exit' EXIT
 
+# Pre-flight: every step except env needs the LLM environment. Stop at once with a clear message instead of
+# letting each step fail on an import (2026-12-22: an empty venv made notebook cells 7-10 all fail on "import numpy").
+if [[ " $STEPS " != *" env "* && "${SKIP_PREFLIGHT:-0}" != "1" ]]; then
+  if ! "$PY" -c "import numpy, pandas, torch, transformers, peft, safetensors" >/dev/null 2>&1; then
+    echo "ERROR: $PY cannot import the LLM environment (numpy/pandas/torch/transformers/peft/safetensors)." >&2
+    echo "       Run STEPS=env first and check its output and $OUT/env.log (or use VENV=system)." >&2
+    exit 1
+  fi
+fi
+
 
 # GNU time (/usr/bin/time -v: wall clock and peak memory) is used by the lineage steps; install it up front.
 if [[ ! -x /usr/bin/time ]]; then
@@ -73,24 +83,36 @@ fi
 /usr/bin/time --version 2>&1 | head -n 1
 
 if has_step env; then
-  echo "== environment =="
+  echo "== environment (full log: $OUT/env.log) =="
+  : > "$OUT/env.log"
   if [[ "$VENV" == "system" ]]; then
-    python3 -m pip install -r requirements-llm.txt
+    python3 -m pip install -r requirements-llm.txt 2>&1 | tee -a "$OUT/env.log"
   else
-    python3 -m venv "$VENV"
-    "$VENV/bin/pip" install --upgrade pip
-    "$VENV/bin/pip" install -r requirements-llm.txt
+    venv_ok() { [[ -x "$VENV/bin/python" ]] && "$VENV/bin/python" -m pip --version >/dev/null 2>&1; }
+    if ! venv_ok; then
+      rm -rf "$VENV"
+      python3 -m venv "$VENV" 2>&1 | tee -a "$OUT/env.log" || true
+    fi
+    if ! venv_ok; then
+      # Some images (Colab) lack ensurepip: venv then creates bin/python but no pip. Bootstrap pip instead.
+      echo "venv has no pip (ensurepip unavailable); rebuilding it without pip and bootstrapping get-pip.py" | tee -a "$OUT/env.log"
+      rm -rf "$VENV"
+      python3 -m venv --without-pip "$VENV" 2>&1 | tee -a "$OUT/env.log"
+      curl -fsSL https://bootstrap.pypa.io/get-pip.py -o "$OUT/get-pip.py"
+      "$VENV/bin/python" "$OUT/get-pip.py" 2>&1 | tee -a "$OUT/env.log"
+    fi
+    if ! venv_ok; then
+      echo "ERROR: could not make a working venv at $VENV (see $OUT/env.log). Rerun with VENV=system." >&2
+      exit 1
+    fi
+    "$VENV/bin/python" -m pip install --upgrade pip 2>&1 | tee -a "$OUT/env.log"
+    "$VENV/bin/python" -m pip install -r requirements-llm.txt 2>&1 | tee -a "$OUT/env.log"
   fi
-  "$PY" - <<'EOF' | tee "$OUT/versions.json"
-import json, platform, torch, transformers, peft, safetensors, vllm
-print(json.dumps({"python": platform.python_version(), "torch": torch.__version__, "cuda": torch.version.cuda,
-                  "transformers": transformers.__version__, "peft": peft.__version__,
-                  "safetensors": safetensors.__version__, "vllm": vllm.__version__,
-                  "gpu": torch.cuda.get_device_name(0) if torch.cuda.is_available() else None}, indent=1))
-EOF
+  "$PY" -c 'import json, platform, numpy, pandas, torch, transformers, peft, safetensors, vllm; print(json.dumps({"python": platform.python_version(), "numpy": numpy.__version__, "pandas": pandas.__version__, "torch": torch.__version__, "cuda": torch.version.cuda, "transformers": transformers.__version__, "peft": peft.__version__, "safetensors": safetensors.__version__, "vllm": vllm.__version__, "gpu": torch.cuda.get_device_name(0) if torch.cuda.is_available() else None}, indent=1))' | tee "$OUT/versions.json"
   nvidia-smi | tee "$OUT/nvidia_smi.txt"
   # Download model once (also confirms the name resolves).
   "$PY" -c "from huggingface_hub import snapshot_download; print(snapshot_download('$MODEL'))"
+  echo "== environment OK =="
   sync_to_drive env
 fi
 
