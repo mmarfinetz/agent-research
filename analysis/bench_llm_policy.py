@@ -49,10 +49,11 @@ from agents.llm_policy import build_chat_prompt, scores_from_label_logprobs, sel
 from agents.render import render_prompt  # noqa: E402
 from agents.runner import LineageRunner, load_config  # noqa: E402
 
-# c044_r08 (working baseline) on held-out seeds 1000-1019, CalibrationPolicy, 2,000 steps:
-# live_agent_steps in analysis/calibration_v2/round2/heldout_runs.csv (docs/V2_CALIBRATION_MEMO.md, round 2).
-MEMO_AGENT_STEPS_MEAN = 23464.2
-MEMO_AGENT_STEPS_MAX = 27845
+# c134_r00 (working baseline since 2026-12-22) on held-out seeds 1000-1019, BC-teacher proxy, 2,000 steps:
+# live_agent_steps in analysis/calibration_v2/round3_teacher/heldout_runs.csv (V2_CALIBRATION_MEMO.md, round 3).
+# Previous baseline c044_r08 (CalibrationPolicy): mean 23,464.2, max 27,845.
+MEMO_AGENT_STEPS_MEAN = 24529.7
+MEMO_AGENT_STEPS_MAX = 27773
 
 
 def prompt_sequence(config_path: str, pop: int, steps: int, section_order: str, seed: int = 0):

@@ -1,21 +1,21 @@
 {
-  "_comment": "SMOKE ONLY. LLM policy (vLLM backend) with LoRA genomes on the working-baseline ecology c044_r08 (configs/v2_1r2_calibrated_ageing.yaml, round-2 calibration, max_age 261). The ecology was calibrated with scripted policies, not LLM agents. Pipeline check: run long enough to see births; do not read behaviour or heredity results from it. See docs/V2_LLM_POLICY.md.",
+  "_comment": "SMOKE ONLY (3 episodes x 400 steps = 1,200 steps). LLM policy (vLLM backend) with LoRA genomes on the working-baseline ecology c134_r00 (configs/v2_1r3_calibrated_teacher.yaml, round-3 calibration with the BC-teacher proxy). The ecology was calibrated with scripted policies, not LLM agents. Pipeline check: run long enough to see births; do not read behaviour or heredity results from it. See docs/V2_LLM_POLICY.md.",
   "seed": 0,
   "output_dir": "runs/v2_2/llm_lora_smoke",
   "env": {
     "condition": "shared_regen",
     "grid_size": 6,
-    "num_agents": 7,
-    "max_steps": 200,
+    "num_agents": 4,
+    "max_steps": 400,
     "obs_radius": 2,
-    "food_density": 0.4279,
+    "food_density": 0.5,
     "initial_energy": 0.85,
     "max_energy": 1.5,
     "setpoint": 0.8,
     "death_threshold": 0.0,
-    "metabolic_cost": 0.012,
-    "food_gain": 0.5163,
-    "regen_base": 7,
+    "metabolic_cost": 0.0273,
+    "food_gain": 0.5454,
+    "regen_base": 12,
     "shared_regen_gamma": 1.5,
     "consumption_window": 25,
     "share_amount": 0.12,
@@ -23,22 +23,22 @@
     "share_idle_cost": 0.0025,
     "message_mode": "symbol",
     "num_symbols": 4,
-    "message_cost": 0.0099,
+    "message_cost": 0.0048,
     "message_radius": 2,
     "message_obs": true,
     "births_enabled": true,
     "max_population": 20,
-    "birth_threshold": 0.9898,
-    "birth_cost": 0.1566,
-    "child_endowment": 0.3911,
-    "birth_cooldown": 42,
-    "child_initial_cooldown": 35,
+    "birth_threshold": 1.0391,
+    "birth_cost": 0.1871,
+    "child_endowment": 0.5668,
+    "birth_cooldown": 37,
+    "child_initial_cooldown": 28,
     "observe_kinship": false,
     "consumption_normalizer": "founders",
-    "food_patch_background_scale": 0.8222,
-    "food_patch_boost": 2.7463,
-    "food_patch_count": 2,
-    "max_age": 261
+    "food_patch_background_scale": 0.5297,
+    "food_patch_boost": 1.7749,
+    "food_patch_count": 3,
+    "max_age": 228
   },
   "harness": {
     "memory_length": 8,
@@ -91,6 +91,6 @@
     }
   },
   "run": {
-    "episodes": 5
+    "episodes": 3
   }
 }

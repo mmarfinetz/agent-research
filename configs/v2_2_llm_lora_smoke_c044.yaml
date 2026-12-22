@@ -1,0 +1,96 @@
+{
+  "_comment": "ARCHIVED c044_r08 version of the LLM smoke config (the working baseline until 2026-12-22). Kept so the behaviour-cloning data (analysis/llm_bc/manifest.json) and the Phase 2 runs can be reproduced exactly. The current smoke config uses c134_r00.",
+  "seed": 0,
+  "output_dir": "runs/v2_2/llm_lora_smoke",
+  "env": {
+    "condition": "shared_regen",
+    "grid_size": 6,
+    "num_agents": 7,
+    "max_steps": 200,
+    "obs_radius": 2,
+    "food_density": 0.4279,
+    "initial_energy": 0.85,
+    "max_energy": 1.5,
+    "setpoint": 0.8,
+    "death_threshold": 0.0,
+    "metabolic_cost": 0.012,
+    "food_gain": 0.5163,
+    "regen_base": 7,
+    "shared_regen_gamma": 1.5,
+    "consumption_window": 25,
+    "share_amount": 0.12,
+    "share_overhead": 0.01,
+    "share_idle_cost": 0.0025,
+    "message_mode": "symbol",
+    "num_symbols": 4,
+    "message_cost": 0.0099,
+    "message_radius": 2,
+    "message_obs": true,
+    "births_enabled": true,
+    "max_population": 20,
+    "birth_threshold": 0.9898,
+    "birth_cost": 0.1566,
+    "child_endowment": 0.3911,
+    "birth_cooldown": 42,
+    "child_initial_cooldown": 35,
+    "observe_kinship": false,
+    "consumption_normalizer": "founders",
+    "food_patch_background_scale": 0.8222,
+    "food_patch_boost": 2.7463,
+    "food_patch_count": 2,
+    "max_age": 261
+  },
+  "harness": {
+    "memory_length": 8,
+    "memory_inheritance": "copy_parent",
+    "genome": {
+      "backend": "lora",
+      "base_model": "Qwen/Qwen2.5-1.5B-Instruct",
+      "lora_rank": 8,
+      "lora_alpha": 16,
+      "target_modules": [
+        "q_proj",
+        "v_proj"
+      ],
+      "founder_sigma": 0.02,
+      "mutation_sigma": 0.002,
+      "cache_size": 64,
+      "keep_adapter_files": false
+    },
+    "render": {
+      "include_rules": true,
+      "section_order": "memory_first"
+    },
+    "log_policy": true,
+    "hidden_capture": {
+      "enabled": false,
+      "layers": [
+        7,
+        14,
+        21,
+        28
+      ],
+      "dtype": "float16"
+    }
+  },
+  "policy": {
+    "name": "llm_logit",
+    "kwargs": {
+      "model_name_or_path": "Qwen/Qwen2.5-1.5B-Instruct",
+      "backend": "vllm",
+      "label_mode": "auto_space",
+      "temperature": 1.0,
+      "backend_kwargs": {
+        "max_loras": 20,
+        "max_lora_rank": 8,
+        "max_model_len": 4096,
+        "gpu_memory_utilization": 0.85,
+        "dtype": "bfloat16",
+        "seed": 0
+      }
+    }
+  },
+  "run": {
+    "episodes": 5
+  }
+}

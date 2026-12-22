@@ -155,7 +155,8 @@ def counts(examples):
 
 def main(argv=None):
     ap = argparse.ArgumentParser()
-    ap.add_argument("--config", default="configs/v2_2_llm_lora_smoke.yaml")
+    # The committed data/manifest (and the trained adapter) come from the c044_r08 ecology; keep it reproducible.
+    ap.add_argument("--config", default="configs/v2_2_llm_lora_smoke_c044.yaml")
     ap.add_argument("--out", default="runs/bc_data")
     ap.add_argument("--ceilings", default=",".join(map(str, CEILINGS)))
     ap.add_argument("--train-seed0", type=int, default=7000)

@@ -437,6 +437,46 @@ states; the 25-state reproduce set was not used.
   (train seconds ÷ examples). The CPU-based estimate earlier in this document was about 24 CPU-hours per
   epoch.
 
+## Working baseline switched to c134_r00 (2026-12-22); Phase 3 notebook
+
+**What changed.**
+- `configs/v2_2_llm_lora_smoke.yaml` and `configs/v2_2_llm_lora_bc_smoke.yaml` now use the c134_r00 ecology
+  (`configs/v2_1r3_calibrated_teacher.yaml`; see V2_CALIBRATION_MEMO.md, round 3).
+- The c044_r08 version is archived as `configs/v2_2_llm_lora_smoke_c044.yaml`. Its env and harness are
+  identical to the config that generated the BC data, checked against commit `9984086`.
+- `analysis/llm_bc_data.py` now defaults to the archived config, so the committed BC manifest and the
+  1-epoch adapter stay reproducible. **The BC adapter was trained on c044_r08 prompts.** The rules text in
+  the prompts quotes the ecology's values, so on c134_r00 the adapter sees different numbers. Notebook cell 7
+  checks whether its behaviour still matches the proxy there.
+- c134_r00 episodes are 400 steps, not 200. The runbook computes episodes as 2000 // max_steps, so heredity
+  runs stay at 2,000 steps. The smoke config now runs 3 episodes (1,200 steps) and the BC smoke config
+  1 episode (400 steps).
+- **New probe states for c134_r00:** `analysis/llm_probe_c134/`. Same method as before: seeds 5000–5004,
+  2,000 steps, 25 states per energy-bin × food cell, plus 25 reproduce-legal states (95 in the pool).
+  All 4,341 pooled prompts pass the prompt check.
+- The runbook defaults to `PROBE_DIR=analysis/llm_probe_c134` and `HER=runs/v2_2/heredity_c134`. For
+  Phase 2 (c044_r08), set `HER=runs/v2_2/heredity` and `PROBE_DIR=analysis/llm_probe`.
+- **New step `llm_vs_proxy`** (`analysis/compare_llm_vs_proxy.py`): the LLM runs' extinction, cap fraction,
+  mean live, births per 1,000 steps, starvation share and highest generation, next to the proxy's same-seed
+  value and its 20-seed mean and min–max on c134_r00.
+- `bc_epochs` now also probes the 25 reproduce-legal states. The 200-state set had only 7.
+- `bench_llm_policy.py` GPU-hour constants now use c134_r00's proxy live agent-steps: mean 24,529.7,
+  max 27,773.
+
+**Notebook:** `notebooks/colab_phase3_c134.ipynb`, to be run on an A100.
+
+| Cells | What | Estimate |
+|---|---|---|
+| 1–5 | Setup and adapter restore from Drive (with an identity check against the Phase 2 validation accuracies) | ~10–15 min |
+| 6 | Only if no adapter was found: BC data and 1-epoch retrain | ~25 min |
+| 7 | Pilot lineage plus proxy comparison, then a decision point | ~13 min |
+| 8 | The other 7 lineages | ~75 min |
+| 9 | Genome scoring and heredity report | ~2.4 h |
+| 10 | Epoch comparison | ~10 min, or ~1.6 h if e2/e3 must be retrained |
+
+The estimates are arithmetic, not measurements: Phase 2 A100 rates (0.026 s per agent-step, 3.3 s per genome,
+1,070 s per BC epoch) times the proxy's c134 run sizes (24,530 agent-steps and 326 agents per run).
+
 ## Benchmark table — pending GPU run
 
 `analysis/bench_llm_policy.py --backend both --pops 4,8,16` measures steps/s, s per agent-step, peak GPU
