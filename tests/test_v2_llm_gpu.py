@@ -57,6 +57,11 @@ def setUpModule():
                                 dtype=VLLM_DTYPE, tokenizer=tok)
 
 
+def tearDownModule():
+    if "vllm" in _STATE:
+        _STATE["vllm"].close()
+
+
 def _prompts(n):
     sys_path = str(PROJECT_ROOT / "analysis")
     import sys

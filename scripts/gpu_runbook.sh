@@ -24,10 +24,17 @@ has_step() { [[ " $STEPS " == *" $1 "* ]]; }
 
 # ---------------------------------------------------------------- copy results to Google Drive
 # Colab's local disk is lost when the runtime ends (Phase 2 files were lost this way), so after every step,
-# and on exit (including a failing step), runs/ is copied to Drive. Mount Drive first, in a notebook cell:
+# after every heredity lineage and every scored lineage, and on exit (including a failing step), runs/ is copied
+# to Drive. Mount Drive first, in a notebook cell:
 #   from google.colab import drive; drive.mount('/content/drive')
 # DRIVE_DIR: destination root (default /content/drive/MyDrive/agent-research-runs). Set DRIVE_DIR="" to turn
 # copying off. Each invocation gets its own folder <UTC start>_<commit>, so runs never overwrite each other.
+# Per-genome adapters (<run>/adapters/, 4.4 MB for each agent alive at the end) are not copied: scoring rebuilds
+# them from the seed chains in genomes.csv. The BC adapters (bc_adapter*) are copied. COPY_ADAPTERS=1 copies
+# everything; use it for genomes that seed chains cannot rebuild.
+# To resume after a lost runtime, copy the old folder's lineages back before heredity_runs. Finished lineages and
+# finished scores are skipped:
+#   mkdir -p runs/v2_2 && cp -r /content/drive/MyDrive/agent-research-runs/<old folder>/runs/v2_2/. runs/v2_2/
 DRIVE_DIR="${DRIVE_DIR-/content/drive/MyDrive/agent-research-runs}"
 RUN_STAMP="${RUN_STAMP:-$(date -u +%Y%m%dT%H%M%SZ)_$(git rev-parse --short HEAD 2>/dev/null || echo nogit)}"  # set once to share a folder
 DRIVE_DEST=""
@@ -42,10 +49,22 @@ if [[ -n "$DRIVE_DIR" ]]; then
   fi
 fi
 COMPLETED_STEPS=""
+COPY_ADAPTERS="${COPY_ADAPTERS:-0}"
 
-sync_to_drive() {  # $1: step name (or "exit")
+copy_runs() {
+  local skip=()
+  [[ "$COPY_ADAPTERS" == "1" ]] || skip=(--exclude='*/adapters')
+  mkdir -p "$DRIVE_DEST/runs" || return 1
+  if command -v rsync >/dev/null 2>&1; then
+    rsync -a ${skip[@]+"${skip[@]}"} runs/ "$DRIVE_DEST/runs/"
+  else
+    tar -C runs ${skip[@]+"${skip[@]}"} -cf - . | tar -C "$DRIVE_DEST/runs" -xf -
+  fi
+}
+
+sync_to_drive() {  # $1: step name (or "exit"); $2: "partial" if the step is not finished yet
   [[ -z "$DRIVE_DEST" ]] && return 0
-  [[ "$1" != "exit" ]] && COMPLETED_STEPS="$COMPLETED_STEPS $1"
+  [[ "$1" != "exit" && "${2:-}" != "partial" ]] && COMPLETED_STEPS="$COMPLETED_STEPS $1"
   mkdir -p runs
   {
     echo "commit: $(git rev-parse HEAD 2>/dev/null || echo unknown)"
@@ -54,14 +73,17 @@ sync_to_drive() {  # $1: step name (or "exit")
     echo "steps completed:$COMPLETED_STEPS"
     echo "last sync: $(date -u +%Y-%m-%dT%H:%M:%SZ) after: $1"
   } > runs/drive_manifest.txt
-  if command -v rsync >/dev/null 2>&1; then
-    rsync -a runs/ "$DRIVE_DEST/runs/" || echo "WARNING: copy to Drive failed after $1" >&2
-  else
-    mkdir -p "$DRIVE_DEST/runs" && cp -a runs/. "$DRIVE_DEST/runs/" || echo "WARNING: copy to Drive failed after $1" >&2
-  fi
-  echo "== copied runs/ to $DRIVE_DEST (after $1) =="
+  if copy_runs; then echo "== copied runs/ to $DRIVE_DEST (after $1) =="
+  else echo "WARNING: copy to Drive failed after $1" >&2; fi
 }
 trap 'sync_to_drive exit' EXIT
+
+# Used as `command || finished <file>`: accept a failed command if it wrote the file it writes last. A process that
+# hangs while exiting stops itself with status 1 after 2 minutes (agents/runner.py, finish_process).
+finished() {
+  [[ -f "$1" ]] || return 1
+  echo "WARNING: the last command failed after writing $1; its results are complete, continuing" >&2
+}
 
 # Pre-flight: every step except env needs the LLM environment. Stop at once with a clear message instead of
 # letting each step fail on an import (2026-12-22: an empty venv made notebook cells 7-10 all fail on "import numpy").
@@ -235,15 +257,23 @@ if has_step heredity_runs; then
     if [[ -f "$dir/run_summary.json" ]]; then echo "skip $dir (done)"; continue; fi
     mkdir -p "$dir"
     "$PY" -c "import json; c=json.load(open('configs/v2_2_llm_lora_bc_smoke.yaml')); c['seed']=int('$seed'); c['output_dir']='$dir'; c['run']={'episodes': max(1, 2000 // int(c['env']['max_steps']))}; g=c['harness']['genome']; g['founder_base']='$OUT/bc_adapter'; g['founder_sigma']=float('$sigma'); g['keep_adapter_files']=False; json.dump(c, open('$dir/config.json','w'), indent=2)"
-    /usr/bin/time -v "$PY" -m agents.runner --config "$dir/config.json" 2>&1 | tee "$dir/runner.log"
+    /usr/bin/time -v "$PY" -m agents.runner --config "$dir/config.json" 2>&1 | tee "$dir/runner.log" \
+        || finished "$dir/run_summary.json"
+    sync_to_drive "heredity_runs: $(basename "$dir")" partial
   done
   sync_to_drive heredity_runs
 fi
 
 if has_step heredity_score; then
   echo "== rebuild every genome from its seed chain and score it on the 200 probe states ($PROBE_DIR) =="
-  "$PY" analysis/llm_heredity_tv.py --stage score --runs $(ls -d $HER/sigma*_seed* ) --backend vllm --dtype bfloat16 \
-      --states "$PROBE_DIR/states.json" --batch-adapters 16 2>&1 | tee "$OUT/heredity_score.log"
+  : > "$OUT/heredity_score.log"
+  for dir in "$HER"/sigma*_seed*; do  # one engine start per lineage, so each one's scores are copied when done
+    if [[ -f "$dir/genome_probs.npz" ]]; then echo "skip $dir (scored)"; continue; fi
+    "$PY" analysis/llm_heredity_tv.py --stage score --runs "$dir" --backend vllm --dtype bfloat16 \
+        --states "$PROBE_DIR/states.json" --batch-adapters 16 2>&1 | tee -a "$OUT/heredity_score.log" \
+        || finished "$dir/genome_scoring.json"
+    sync_to_drive "heredity_score: $(basename "$dir")" partial
+  done
   sync_to_drive heredity_score
 fi
 

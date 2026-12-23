@@ -251,6 +251,12 @@ class LLMLogitPolicy(Policy):
         self._adapter_path_fn = adapter_path_fn
         self._release_fn = release_fn
 
+    def close(self) -> None:
+        """Release the scorer's engine, if it has one to release (see ``VLLMScorer.close``)."""
+        close = getattr(self.scorer, "close", None)
+        if close is not None:
+            close()
+
     def _sync_adapters(self, genome_ids: Sequence[Optional[str]]) -> None:
         if self._adapter_path_fn is None:
             if any(g is not None for g in genome_ids):

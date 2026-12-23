@@ -17,7 +17,9 @@ from __future__ import annotations
 
 import argparse
 import csv
+import faulthandler
 import json
+import multiprocessing
 import time
 import sys
 from copy import deepcopy
@@ -278,6 +280,12 @@ class LineageRunner:
             "max_generation": max(int(r["generation"]) for r in env.lineage.values()) if env.lineage else 0,
         }
 
+    def close(self) -> None:
+        """Release the policy's resources (a vLLM engine process). Logs can still be written afterwards."""
+        close = getattr(self.policy, "close", None)
+        if close is not None:
+            close()
+
     # ---------------------------------------------------------- counterfactuals
     def clone_state(self) -> Dict[str, object]:
         return {
@@ -375,17 +383,39 @@ def main(argv: Optional[List[str]] = None) -> Dict[str, object]:
     config = load_config(args.config)
     output_dir = resolve_output_dir(args.output_dir or config.get("output_dir"))
     runner = LineageRunner(config, output_dir=output_dir)
-    t0 = time.perf_counter()
-    summary = runner.run(episodes=args.episodes)
-    wall = time.perf_counter() - t0
-    agent_steps = len(runner.step_rows)
-    summary.update({"wall_seconds": wall, "agent_steps": agent_steps,
-                    "seconds_per_agent_step": wall / agent_steps if agent_steps else None})
-    runner.write_logs(output_dir)
-    (output_dir / "run_summary.json").write_text(json.dumps(summary, indent=1), encoding="utf-8")
-    print(json.dumps({"output_dir": str(output_dir), **summary}))
-    return summary
+    try:
+        t0 = time.perf_counter()
+        summary = runner.run(episodes=args.episodes)
+        wall = time.perf_counter() - t0
+        agent_steps = len(runner.step_rows)
+        summary.update({"wall_seconds": wall, "agent_steps": agent_steps,
+                        "seconds_per_agent_step": wall / agent_steps if agent_steps else None})
+        runner.write_logs(output_dir)
+        (output_dir / "run_summary.json").write_text(json.dumps(summary, indent=1), encoding="utf-8")
+        print(json.dumps({"output_dir": str(output_dir), **summary}), flush=True)
+        return summary
+    finally:
+        runner.close()  # also after an error; see VLLMScorer.close
+
+
+def finish_process(seconds: float = 120.0) -> None:
+    """Call when all work is done, so that nothing left over can keep this process from exiting.
+
+    A safety net behind ``VLLMScorer.close``. Stops child processes that are still running: besides blocking the
+    exit, they would hold the output pipe open and keep the runbook's ``tee`` waiting. Then, if Python has not
+    exited after ``seconds``, prints every thread's stack and exits with status 1, which the runbook accepts if the
+    results are complete.
+    """
+    from agents.llm_policy import stop_processes
+
+    left = stop_processes(multiprocessing.active_children())
+    if left:
+        print(f"WARNING: stopped {len(left)} child process(es) still running at the end", file=sys.stderr, flush=True)
+    faulthandler.dump_traceback_later(seconds, exit=True)
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    finally:
+        finish_process()
