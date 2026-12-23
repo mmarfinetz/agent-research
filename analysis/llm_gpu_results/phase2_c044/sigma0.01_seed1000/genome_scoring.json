@@ -1,0 +1,10 @@
+{
+ "genomes": 175,
+ "states": 200,
+ "seconds": 575.7920386940004,
+ "seconds_per_genome": 3.290240221108574,
+ "backend": "vllm",
+ "dtype": "bfloat16",
+ "model": "Qwen/Qwen2.5-1.5B-Instruct",
+ "gpu": "NVIDIA A100-SXM4-80GB"
+}

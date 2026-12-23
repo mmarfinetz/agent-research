@@ -1,0 +1,15 @@
+{
+ "seed": 1002,
+ "episodes_completed": 10,
+ "global_steps": 2000,
+ "extinct": false,
+ "agents_ever": 175,
+ "births": 168,
+ "birth_failures": 15556,
+ "messages": 6177,
+ "alive_at_end": 20,
+ "max_generation": 17,
+ "wall_seconds": 1026.715860315,
+ "agent_steps": 39517,
+ "seconds_per_agent_step": 0.02598162462522459
+}

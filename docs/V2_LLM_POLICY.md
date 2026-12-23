@@ -333,7 +333,7 @@ drive.mount('/content/drive')`. If Drive is not mounted, the runbook warns and c
 The scripted comparison for the LLM runs' cap occupancy and births (BC-teacher proxy, CPU) is in
 V2_CALIBRATION_MEMO.md: 0.887 of steps at the cap and 89.9 births per 1,000 steps, on 20 held-out seeds.
 
-## Phase 2 results (GPU on Colab; recovered from displayed outputs)
+## Phase 2 results (GPU on Colab; recovered from displayed outputs; superseded by "Phase 2 from the run files" below)
 
 **Provenance.** Run on Colab on 2026-12-13 at commit `6583dcf`, on an A100 according to the researcher's
 report (the recovered text does not name the GPU) (cell 3 finished 22:13 UTC, cell 4
@@ -436,6 +436,116 @@ states; the 25-state reproduce set was not used.
 - BC training cost on the Colab GPU: 1,070.1 s per epoch over 20,000 examples, about 0.054 s per example
   (train seconds ÷ examples). The CPU-based estimate earlier in this document was about 24 CPU-hours per
   epoch.
+
+## Phase 2 from the run files (recovered from Drive, 2026-12-23)
+
+**Data.** The files of all eight Phase 2 lineages are on Drive under `runs/v2_2/heredity/`:
+- σ 0.01 seeds 1000–1002 and σ 0.02 seeds 1000–1002 were run on 2026-12-13;
+- σ 0.02 seeds 1003 and 1004 were rerun on 2026-12-21;
+- every genome was scored on 2026-12-21/22, on an NVIDIA A100-SXM4-80GB.
+
+Copied into `analysis/llm_gpu_results/phase2_c044/<run>/`: `lineage.csv`, `genomes.csv`, `genome_probs.npz`,
+`config.json`, `run_summary.json` and `genome_scoring.json`. The large `steps.csv`, `policy.csv` and `messages.csv`
+were left on Drive.
+
+**Checks.**
+- Each config's seed and founder σ match its folder.
+- Agent counts match the run summaries, and every lineage genome has scores.
+- Genome parents in `genomes.csv` equal the genomes of the agents' parents in `lineage.csv`.
+- The scores were made on the c044_r08 probe states (`analysis/llm_probe/states.json`): the zero pattern of every
+  genome's probabilities equals that set's illegal-action masks, and matches no genome on the c134 set.
+- Live agents per step, rebuilt from `lineage.csv` (an agent acts from its birth step if a founder, else from the
+  next step, through its death step), give exactly the run summaries' agent-step totals in all 8 runs. They
+  reproduce the screen-recovered cap fraction and mean live exactly for the six runs that were not rerun.
+
+**Heredity, recomputed from the files** (`phase2_c044/heredity/`; identical to the `heredity_tv_summary.csv`
+written on Colab on 2026-12-22):
+
+| founder σ (runs) | Parent–child | Siblings | Grandparent–grandchild | Unrelated, same generation |
+|---|---|---|---|---|
+| 0.02 (5) | 0.0255 [0.0230, 0.0277], n = 889 | 0.0319 [0.0280, 0.0352], n = 268 | 0.0324 [0.0289, 0.0355], n = 835 | 0.1962 [0.1682, 0.2184], n = 2,652 |
+| 0.01 (3) | 0.0148 [0.0141, 0.0154], n = 488 | 0.0176 [0.0162, 0.0186], n = 105 | 0.0177 [0.0166, 0.0187], n = 462 | 0.0714 [0.0580, 0.0821], n = 1,881 |
+
+- The σ 0.01 values equal the screen-recovered ones to the 4th decimal, with identical pair counts.
+- The σ 0.02 values differ slightly from the screen copy (parent–child 0.0271, unrelated 0.2081), because seeds
+  1003 and 1004 are the 2026-12-21 reruns, not the lost 2026-12-13 runs. The conclusion is unchanged.
+
+**Ecology from the files** (`phase2_c044/ecology_from_lineage.csv`):
+
+| | Frac. steps at cap | Births / 1000 steps | Starvation share of deaths | Mean live |
+|---|---|---|---|---|
+| σ 0.02 (5 runs) | 0.885 | 88.9 | 0.20 | 19.7 |
+| σ 0.01 (3 runs) | 0.893 | 81.3 | 0.07 | 19.7 |
+
+The two reruns (σ 0.02 seeds 1003 and 1004) give cap 0.859 and 0.905, births 99.5 and 84.0, and highest
+generations 20 and 14.
+
+### Selection on probe-measured behaviour (Phase 2, c044_r08)
+
+Code: `analysis/llm_selection_analysis.py` (tests in `tests/test_selection_analysis.py`, including a planted
+effect and a family-only effect). Outputs: `phase2_c044/selection/`.
+
+**Method.**
+- **Traits:** each genome's behaviour on the 200 c044 probe states.
+- **Fitness:** offspring count, for the 1,273 agents whose lives ended within their run.
+- **Pooled S:** the covariance of the standardized trait with relative fitness, per run, averaged over runs, with a
+  bootstrap CI over runs.
+- **Why a family split is needed:** each run starts from 7 founders and descendants inherit almost exactly
+  (parent–offspring slope ≈ 1 for every trait), so 66–86% of trait variance lies between founder families.
+  Pooled S therefore mixes two levels.
+- **Between families:** Spearman ρ of each founder's trait with its family's descendant count (56 families),
+  with founders shuffled within runs for the p-value.
+- **Within families:** the trait relative to its family mean, with offspring shuffled within families for the
+  p-value.
+- The opportunity for selection (variance of relative fitness) was 0.35–0.75 per run.
+
+| Trait | Mean (SD) | Share of variance between families | Parent–offspring slope | Between families: ρ (p) | Within families: S (p) | Pooled S [95% CI] | Change per generation [95% CI] |
+|---|---|---|---|---|---|---|---|
+| forage on food | 0.879 (0.054) | 0.75 | 1.013 | +0.154 (0.300) | **+0.060 (0.004)** | +0.048 [+0.021, +0.074] | −0.0001 [−0.0009, +0.0006] |
+| forage on food, energy ≥ 1.2 | 0.831 (0.045) | 0.74 | 1.029 | +0.197 (0.174) | **+0.063 (0.0015)** | +0.048 [+0.029, +0.067] | +0.0000 [−0.0002, +0.0003] |
+| wait, energy ≥ 1.2 | 0.030 (0.025) | 0.79 | 1.006 | +0.089 (0.529) | −0.027 (0.184) | −0.011 [−0.038, +0.015] | −0.0002 [−0.0010, +0.0004] |
+| toward food \| move | 0.442 (0.017) | 0.86 | 0.990 | −0.088 (0.535) | +0.001 (0.950) | +0.003 [−0.024, +0.030] | +0.0001 [−0.0004, +0.0008] |
+| reproduce \| legal (7 states) | 0.757 (0.075) | 0.80 | 0.987 | +0.033 (0.831) | +0.015 (0.474) | +0.013 [−0.017, +0.038] | +0.0004 [−0.0023, +0.0022] |
+| share | 0.0005 (0.0010) | 0.66 | 0.973 | −0.053 (0.718) | −0.055 (0.008) | −0.050 [−0.076, −0.024] | −0.00003 [−0.00006, −0.00001] |
+| move | 0.439 (0.057) | 0.76 | 1.023 | −0.033 (0.827) | +0.031 (0.110) | +0.031 [+0.004, +0.053] | +0.0012 [−0.0001, +0.0029] |
+
+By founder σ:
+- Within-family forage selection is +0.073 (p = 0.0045) at σ 0.02 and +0.039 (p = 0.19) at σ 0.01.
+- The high-energy variant is +0.074 (p = 0.003) and +0.043 (p = 0.16).
+- Sharing is −0.060 (p = 0.03) and −0.048 (p = 0.12).
+
+**Diagnostics of the within-family forage signal** (pooled over the 8 runs, completed lives).
+- Agents that forage more than their family average:
+  - live longer (mean per-run r = +0.08);
+  - starve less often (r = −0.08);
+  - have more offspring (r = +0.09; positive in 7 of 8 runs).
+- Lifespan predicts offspring (r = +0.44).
+- Forage and sharing deviations are nearly uncorrelated (r = −0.09). Fitted jointly, both gradients remain:
+  forage +0.052, sharing −0.048.
+- The within-family forage deviation does not rise across generations (mean slope −0.0004 per generation;
+  positive in 3 of 8 runs). The rise expected from S, h² ≈ 1 and the within-family SD (0.016) is about +0.001 per
+  generation, which is inside the run-to-run noise. So no response was detected, and none was ruled out.
+
+**Reading (measured).**
+- In Phase 2 (c044_r08), behaviour is heritable but **no selection was detected between founder families** on
+  any of the seven traits.
+- **Within families** there is weak positive selection on foraging: about +0.06 relative fitness per SD. The p
+  values (0.004, and 0.0015 for the high-energy variant) pass a 7-trait Bonferroni threshold of 0.007. The two
+  forage traits overlap, so they are one signal, not two.
+- The signal is consistent with a mechanism: more foraging means fewer starvation deaths, longer lives and more
+  offspring.
+- The negative within-family selection on sharing (p = 0.008) misses that threshold narrowly. The model almost
+  never shares (mean P = 0.0005).
+- This ecology sits at the population cap and most deaths come from age, so weak selection was expected. The
+  scripted invasion test on c044_r08 found the same.
+- The comparison that matters is the same analysis on c134_r00, where the scripted test found selection beating
+  drift.
+
+**Limits.**
+- 8 runs, 7 traits; p-values are not corrected beyond the Bonferroni note above.
+- Fitness is offspring count over completed lives only; agents alive at the end are excluded.
+- The traits are probe behaviour on fixed c044 states, not behaviour along each agent's actual trajectory.
+- The reproduce trait rests on 7 states.
 
 ## Working baseline switched to c134_r00 (2026-12-22); Phase 3 notebook
 
