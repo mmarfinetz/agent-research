@@ -119,46 +119,49 @@ def stage_score(args) -> None:
 
         scorer = TransformersScorer(args.model, lt.token_ids, [], device=args.device, dtype=args.dtype, tokenizer=tok,
                                     max_batch=args.max_batch)
-    model_cfg = load_hf_config(args.model)
-    for run_index, run in enumerate(args.runs):
-        run_dir = Path(run)
-        out_npz = run_dir / "genome_probs.npz"
-        if out_npz.exists() and not args.overwrite:
-            print(f"skip {run_dir} (scored)", flush=True)
-            continue
-        cfg = json.loads((run_dir / "config.json").read_text())
-        g = dict(cfg["harness"]["genome"])
-        g.pop("backend", None)
-        g.pop("adapter_dir", None)
-        g.pop("keep_adapter_files", None)
-        backend = LoRAGenomeBackend(model_config=model_cfg, adapter_dir=tempfile.mkdtemp(), **g)
-        genomes = read_genomes(run_dir)
-        # Unique vLLM adapter ids across runs: "g" + digits, offset per run.
-        alias = {r["genome_id"]: f"g{(run_index + 1) * 1_000_000 + i:09d}" for i, r in enumerate(genomes)}
-        probs, t0 = {}, time.perf_counter()
-        for start in range(0, len(genomes), args.batch_adapters):
-            chunk = genomes[start:start + args.batch_adapters]
-            live = {alias[r["genome_id"]]: str(backend.materialize(alias[r["genome_id"]], {"seed_chain": r["seed_chain"]}))
-                    for r in chunk}
-            scorer.sync_adapters(live)
-            names = [alias[r["genome_id"]] for r in chunk for _ in ids]
-            res = scorer.score([x for _ in chunk for x in ids], names)
-            lp = res.label_logprobs.reshape(len(chunk), len(ids), -1)
-            for k, r in enumerate(chunk):
-                probs[r["genome_id"]] = scores_from_label_logprobs(lp[k], masks)["probs"].astype(np.float32)
-            for a in live:
-                backend.release(a)
-            print(f"{run_dir.name}: {min(start + len(chunk), len(genomes))}/{len(genomes)} genomes "
-                  f"({time.perf_counter() - t0:.1f} s)", flush=True)
-        scorer.sync_adapters({})
-        if args.device.startswith("cuda") or args.backend == "vllm":
-            torch.cuda.synchronize() if torch.cuda.is_available() else None
-        secs = time.perf_counter() - t0
-        np.savez_compressed(out_npz, genome_ids=np.array(sorted(probs)), probs=np.stack([probs[k] for k in sorted(probs)]))
-        (run_dir / "genome_scoring.json").write_text(json.dumps({
-            "genomes": len(genomes), "states": len(ids), "seconds": secs, "seconds_per_genome": secs / max(1, len(genomes)),
-            "backend": args.backend, "dtype": args.dtype, "model": args.model,
-            "gpu": torch.cuda.get_device_name(0) if torch.cuda.is_available() else None}, indent=1), encoding="utf-8")
+    try:
+        model_cfg = load_hf_config(args.model)
+        for run_index, run in enumerate(args.runs):
+            run_dir = Path(run)
+            out_npz = run_dir / "genome_probs.npz"
+            if out_npz.exists() and not args.overwrite:
+                print(f"skip {run_dir} (scored)", flush=True)
+                continue
+            cfg = json.loads((run_dir / "config.json").read_text())
+            g = dict(cfg["harness"]["genome"])
+            g.pop("backend", None)
+            g.pop("adapter_dir", None)
+            g.pop("keep_adapter_files", None)
+            backend = LoRAGenomeBackend(model_config=model_cfg, adapter_dir=tempfile.mkdtemp(), **g)
+            genomes = read_genomes(run_dir)
+            # Unique vLLM adapter ids across runs: "g" + digits, offset per run.
+            alias = {r["genome_id"]: f"g{(run_index + 1) * 1_000_000 + i:09d}" for i, r in enumerate(genomes)}
+            probs, t0 = {}, time.perf_counter()
+            for start in range(0, len(genomes), args.batch_adapters):
+                chunk = genomes[start:start + args.batch_adapters]
+                live = {alias[r["genome_id"]]: str(backend.materialize(alias[r["genome_id"]], {"seed_chain": r["seed_chain"]}))
+                        for r in chunk}
+                scorer.sync_adapters(live)
+                names = [alias[r["genome_id"]] for r in chunk for _ in ids]
+                res = scorer.score([x for _ in chunk for x in ids], names)
+                lp = res.label_logprobs.reshape(len(chunk), len(ids), -1)
+                for k, r in enumerate(chunk):
+                    probs[r["genome_id"]] = scores_from_label_logprobs(lp[k], masks)["probs"].astype(np.float32)
+                for a in live:
+                    backend.release(a)
+                print(f"{run_dir.name}: {min(start + len(chunk), len(genomes))}/{len(genomes)} genomes "
+                      f"({time.perf_counter() - t0:.1f} s)", flush=True)
+            scorer.sync_adapters({})
+            if args.device.startswith("cuda") or args.backend == "vllm":
+                torch.cuda.synchronize() if torch.cuda.is_available() else None
+            secs = time.perf_counter() - t0
+            np.savez_compressed(out_npz, genome_ids=np.array(sorted(probs)), probs=np.stack([probs[k] for k in sorted(probs)]))
+            (run_dir / "genome_scoring.json").write_text(json.dumps({
+                "genomes": len(genomes), "states": len(ids), "seconds": secs, "seconds_per_genome": secs / max(1, len(genomes)),
+                "backend": args.backend, "dtype": args.dtype, "model": args.model,
+                "gpu": torch.cuda.get_device_name(0) if torch.cuda.is_available() else None}, indent=1), encoding="utf-8")
+    finally:
+        scorer.close()  # stop the vLLM engine even after an error; see VLLMScorer.close
 
 
 def analyze_run(run_dir: Path, max_unrelated: int, seed: int) -> Dict[str, object]:
@@ -222,4 +225,9 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    main()
+    from agents.runner import finish_process
+
+    try:
+        main()
+    finally:
+        finish_process()

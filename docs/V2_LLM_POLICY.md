@@ -609,6 +609,35 @@ Fixes (commit after `612b716`):
 Tested here: the pre-flight check stops on an empty venv, and the `get-pip.py` bootstrap installs pip and
 then numpy and pandas into a pip-less venv. The full vLLM install was not tested here.
 
+### Runbook reliability fixes (2026-12-22)
+
+**Why.** On 2026-12-21 the two Phase 2 lineages missing from Drive (σ 0.02, seeds 1003 and 1004) were rerun on
+Colab and all eight were scored. Seed 1003 wrote its results at 22:44:59 UTC, but its process did not exit. The
+notebook waited about 12 minutes, until the vLLM engine was stopped by hand.
+
+**What the log shows** (`runner.log` of that run). vLLM normally stops its engine from a cleanup hook while
+Python exits; seed 1004 did this right after its last output. For seed 1003 the hook had not run after
+12 minutes. It ran 2 s after the engine was stopped, and Python then exited with status 0.
+What Python was waiting for is **not known**. vLLM 0.35.0's client code with a stand-in engine did not hang on CPU.
+
+**Changes.**
+- `VLLMScorer.close()` stops the engine as soon as the work is done, before Python starts to exit. The runner,
+  `llm_heredity_tv.py` and the GPU tests call it, also after an error.
+- `agents.runner.finish_process()` is a safety net. It stops leftover child processes. If Python has still not
+  exited after 2 minutes, it prints every thread's stack and exits with status 1. The runbook accepts that if the
+  results are complete.
+- The runbook copies `runs/` to Drive after every lineage and every scored lineage, not only when all are done.
+- Per-genome adapters are no longer copied (4.4 MB for each agent alive at the end). Scoring rebuilds them from
+  the seed chains. `COPY_ADAPTERS=1` copies them, for genomes that a seed chain cannot rebuild.
+- A failed copy no longer reports "copied".
+- Notebook cell 4b restores finished lineages and scores after a lost runtime.
+
+**Cost.** Scoring now starts vLLM once per lineage. Start-up took about 75 s for seed 1004, so eight lineages need
+about 9 minutes more than before.
+
+**Tested on CPU only** (`tests/test_engine_shutdown.py`, `tests/test_gpu_runbook.py`), with stand-ins for vLLM's
+engine, the lineage runner and the scorer. Not yet run on a GPU.
+
 ## Benchmark table — pending GPU run
 
 `analysis/bench_llm_policy.py --backend both --pops 4,8,16` measures steps/s, s per agent-step, peak GPU

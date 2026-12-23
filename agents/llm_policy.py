@@ -26,6 +26,8 @@ module imports with numpy only.
 
 from __future__ import annotations
 
+import multiprocessing
+import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -280,6 +282,24 @@ class TransformersScorer:
             seconds=time.perf_counter() - t0,
         )
 
+    def close(self) -> None:
+        """Nothing to stop: the model runs in this process."""
+
+
+def stop_processes(procs, timeout: float = 5.0) -> list:
+    """Terminate, then kill, every process in ``procs`` that is still alive. Returns those it had to stop."""
+    left = [p for p in procs if p.is_alive()]
+    for p in left:
+        p.terminate()
+    deadline = time.monotonic() + timeout
+    for p in left:
+        p.join(max(0.0, deadline - time.monotonic()))
+    for p in left:
+        if p.is_alive():
+            p.kill()
+            p.join(timeout)
+    return left
+
 
 class VLLMScorer:
     """Production backend: one vLLM engine with LoRA and prefix caching.
@@ -295,6 +315,10 @@ class VLLMScorer:
     Adapters are registered with ``llm.llm_engine.add_lora`` when a genome first appears
     and removed with ``remove_lora`` when it is no longer live; each genome keeps its own
     ``lora_int_id`` (never reused, since vLLM rejects reuse of an id for another path).
+
+    Call :meth:`close` when done. vLLM runs its engine in a child process and otherwise stops it only from a
+    cleanup hook while Python exits. On Colab on 2026-12-21 a finished lineage run got stuck at exit before that
+    hook ran, and blocked the next run until its engine was stopped by hand.
     """
 
     def __init__(self, model_name: str, label_ids: Sequence[int], extra_ids: Sequence[int] = (),
@@ -310,6 +334,7 @@ class VLLMScorer:
         self._LoRARequest = LoRARequest
         self.label_ids = [int(i) for i in label_ids]
         self.extra_ids = [int(i) for i in extra_ids]
+        already_running = multiprocessing.active_children()
         self.llm = LLM(
             model=model_name, enable_lora=True, max_loras=int(max_loras), max_lora_rank=int(max_lora_rank),
             max_cpu_loras=int(max_loras), enable_prefix_caching=bool(enable_prefix_caching),
@@ -317,6 +342,8 @@ class VLLMScorer:
             gpu_memory_utilization=float(gpu_memory_utilization), dtype=dtype, seed=int(seed),
             enforce_eager=bool(enforce_eager), **engine_kwargs,
         )
+        self._engine_procs = [p for p in multiprocessing.active_children() if p not in already_running]
+        self._closed = False
         self.tokenizer = tokenizer if tokenizer is not None else self.llm.get_tokenizer()
         self.params = SamplingParams(
             max_tokens=1, temperature=0.0, logprob_token_ids=self.label_ids + self.extra_ids, detokenize=False,
@@ -348,6 +375,24 @@ class VLLMScorer:
 
     def registered_engine_ids(self) -> set:
         return set(self.llm.llm_engine.list_loras())
+
+    def close(self, timeout: float = 30.0) -> None:
+        """Stop the engine process and free its GPU memory. The scorer cannot be used afterwards.
+
+        Uses vLLM's own shutdown (SIGTERM, then SIGKILL after ``timeout`` seconds), then makes sure no engine
+        process is left. Never raises, so it cannot turn a finished run into a failed one. Safe to call twice.
+        """
+        if self._closed:
+            return
+        self._closed = True
+        try:
+            self.llm.llm_engine.engine_core.shutdown(timeout=timeout)
+        except Exception as exc:
+            print(f"WARNING: vLLM engine shutdown failed ({type(exc).__name__}: {exc})", file=sys.stderr, flush=True)
+        left = stop_processes(self._engine_procs)
+        if left:
+            print(f"WARNING: stopped {len(left)} vLLM engine process(es) that outlived shutdown",
+                  file=sys.stderr, flush=True)
 
     def score(self, token_ids: List[List[int]], adapters: List[Optional[str]]) -> ScoreResult:
         t0 = time.perf_counter()
