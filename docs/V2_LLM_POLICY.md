@@ -582,7 +582,7 @@ By founder σ:
 | 7 | Pilot lineage plus proxy comparison, then a decision point | ~13 min |
 | 8 | The other 7 lineages | ~75 min |
 | 9 | Genome scoring and heredity report | ~2.4 h |
-| 10 | Epoch comparison | ~10 min, or ~1.6 h if e2/e3 must be retrained |
+| 10 | Epoch comparison | ~10 min, or ~1.8 h if e2/e3 must be retrained (includes regenerating the BC data) |
 
 The estimates are arithmetic, not measurements: Phase 2 A100 rates (0.026 s per agent-step, 3.3 s per genome,
 1,070 s per BC epoch) times the proxy's c134 run sizes (24,530 agent-steps and 326 agents per run).
@@ -637,6 +637,20 @@ about 9 minutes more than before.
 
 **Tested on CPU only** (`tests/test_engine_shutdown.py`, `tests/test_gpu_runbook.py`), with stand-ins for vLLM's
 engine, the lineage runner and the scorer. Not yet run on a GPU.
+
+### Notebook cell 10 fix (2026-12-23)
+
+**Problem.** The 2- and 3-epoch adapters are not on Drive, so cell 10 has to retrain them. That needs
+`runs/bc_data`, which only cell 6 creates, and cell 6 skips it when the 1-epoch adapter was restored. Cell 10
+would have stopped on the missing file. It had not been reached in a working environment, so no run was lost.
+
+**Change.** Cell 10 now regenerates the data first, but only if an adapter is missing and the data are not already
+there. It stops before training if the files differ from the committed manifest, because the three adapters can
+only be compared if they were trained on the same data.
+
+**Tested on CPU** (`tests/test_phase3_notebook.py`): the cell's real source with a stand-in runbook. The
+generator was also run in full on CPU. Both files have the committed SHA-256, as did the 2026-12-13 Colab copy
+(its `manifest.json` on Drive; 489 s there). The retraining and the probe have not been run through this cell.
 
 ## Benchmark table — pending GPU run
 
