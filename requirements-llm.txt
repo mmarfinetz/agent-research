@@ -1,0 +1,16 @@
+# Optional dependencies for the LLM policy (agents/llm_policy.py, agents/genome_lora.py).
+# The CPU test suite does not need any of these; GPU tests skip cleanly without them.
+#
+# Production (vLLM) environment, Linux + CUDA GPU. vllm 0.35.0 pins torch==2.14.0 and
+# requires transformers>=5.16.1,<5.26.0, so transformers is pinned below that ceiling.
+vllm==0.35.0
+transformers==5.25.1
+peft==0.22.0
+safetensors>=0.6.2
+huggingface_hub>=1.0
+accelerate>=1.0
+#
+# Reference-only (no vLLM) CPU environment, as used for the CPU checks in
+# docs/V2_LLM_POLICY.md:
+#   pip install --index-url https://download.pytorch.org/whl/cpu torch
+#   pip install transformers==5.25.1 peft==0.22.0 safetensors accelerate

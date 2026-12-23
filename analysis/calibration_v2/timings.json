@@ -1,0 +1,22 @@
+{
+ "search": {
+  "wall_clock_seconds": 835.7,
+  "workers": 4
+ },
+ "x_search": {
+  "wall_clock_seconds": 823.6,
+  "workers": 4
+ },
+ "heldout": {
+  "wall_clock_seconds": 93.6,
+  "workers": 4
+ },
+ "sensitivity": {
+  "wall_clock_seconds": 224.9,
+  "workers": 4
+ },
+ "outputs": {
+  "wall_clock_seconds": 109.1,
+  "workers": 4
+ }
+}

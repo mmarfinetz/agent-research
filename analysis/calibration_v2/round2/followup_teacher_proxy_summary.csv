@@ -1,0 +1,2 @@
+chosen_config_id,policy,n_seeds,extinction_rate,frac_steps_at_cap,mean_live,births_per_1000_steps,median_max_generation,mean_completed_lifespan,starvation_share_of_deaths,mean_ceiling_end
+c044_r08,"calibration, ceiling ~ U{0.8,0.9,1.0,1.1,1.2,1.3,1.4,1.5} per agent",20,0.0,0.886575,19.67165,89.925,17.0,223.7706421331753,0.20131618306909962,1.1723771929824562

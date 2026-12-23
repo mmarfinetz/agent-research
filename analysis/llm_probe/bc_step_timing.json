@@ -1,0 +1,30 @@
+{
+ "model": "Qwen/Qwen2.5-1.5B-Instruct",
+ "torch": "2.15.0+cpu",
+ "threads": 4,
+ "prompt_tokens_mean": 1089.6666666666667,
+ "results": {
+  "bfloat16": {
+   "forward_seconds_per_example": 1.9436089860003751,
+   "train_step_seconds_per_example": 4.313937950000157,
+   "train_over_forward": 2.219550321630034,
+   "trainable_params": 1089536,
+   "losses": [
+    1.1270735263824463,
+    1.3059319257736206,
+    1.070190668106079
+   ]
+  },
+  "float32": {
+   "forward_seconds_per_example": 6.46909939266637,
+   "train_step_seconds_per_example": 15.850920868332954,
+   "train_over_forward": 2.4502515584011886,
+   "trainable_params": 1089536,
+   "losses": [
+    1.0460906028747559,
+    1.2313259840011597,
+    0.818718433380127
+   ]
+  }
+ }
+}

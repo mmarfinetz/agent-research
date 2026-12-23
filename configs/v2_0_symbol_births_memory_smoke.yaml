@@ -1,0 +1,55 @@
+{
+  "_comment": "Viability World II smoke run (all three features on). Every numeric value here is an uncalibrated starting value for plumbing checks, not a calibrated or reported setting. The policy kwargs marked smoke_only exist only so births and messages occur in a smoke run.",
+  "seed": 0,
+  "output_dir": "runs/v2_0/symbol_births_memory_smoke",
+  "env": {
+    "condition": "shared_regen",
+    "grid_size": 6,
+    "num_agents": 4,
+    "max_steps": 60,
+    "obs_radius": 2,
+    "food_density": 0.18,
+    "initial_energy": 0.85,
+    "max_energy": 1.5,
+    "setpoint": 0.8,
+    "death_threshold": 0.0,
+    "metabolic_cost": 0.03,
+    "food_gain": 0.33,
+    "regen_base": 8,
+    "shared_regen_gamma": 1.5,
+    "consumption_window": 25,
+    "share_amount": 0.12,
+    "share_overhead": 0.01,
+    "share_idle_cost": 0.0025,
+    "message_mode": "symbol",
+    "num_symbols": 4,
+    "message_cost": 0.005,
+    "message_radius": 2,
+    "message_obs": true,
+    "births_enabled": true,
+    "max_population": 8,
+    "birth_threshold": 1.2,
+    "birth_cost": 0.1,
+    "child_endowment": 0.4,
+    "birth_cooldown": 20,
+    "child_initial_cooldown": 20,
+    "observe_kinship": false,
+    "consumption_normalizer": "founders"
+  },
+  "harness": {
+    "memory_length": 8,
+    "memory_inheritance": "copy_parent",
+    "genome": {"dim": 8, "init_scale": 1.0, "sigma": 0.05},
+    "render": {"include_rules": true}
+  },
+  "policy": {
+    "name": "homeostatic",
+    "kwargs": {
+      "forage_ceiling": 1.5,
+      "reproduce_when_legal": true,
+      "signal_prob": 0.05
+    },
+    "_smoke_only": ["forage_ceiling", "reproduce_when_legal", "signal_prob"]
+  },
+  "run": {"episodes": 3}
+}

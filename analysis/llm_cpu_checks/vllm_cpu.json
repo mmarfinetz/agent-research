@@ -1,0 +1,53 @@
+{
+ "versions": {
+  "vllm": "0.35.0",
+  "torch": "2.14.0+cpu",
+  "transformers": "5.25.1",
+  "peft": "0.22.0"
+ },
+ "device": "cpu",
+ "dtype": "float32",
+ "model": "Qwen/Qwen2.5-1.5B-Instruct",
+ "agreement": {
+  "n_prompts": 8,
+  "adapters": [
+   null,
+   "g000000",
+   "g000001",
+   "g000002",
+   "g000003",
+   "g000004",
+   "g000000",
+   "g000001"
+  ],
+  "max_abs_prob_diff": 4.246057521251068e-06,
+  "max_abs_label_logprob_diff": 6.4849853515625e-05,
+  "max_abs_extra_logprob_diff": 1.811981201171875e-05,
+  "max_abs_label_mass_diff": 1.5401403349324383e-06,
+  "mean_label_mass_vllm": 0.9981562664299787,
+  "mean_label_mass_ref": 0.9981556377836196,
+  "all_label_logprobs_finite": true,
+  "cpu_seconds_vllm": 73.93628628900115,
+  "cpu_seconds_ref": 53.6960293989996
+ },
+ "lifecycle": {
+  "steps": 9,
+  "births": 0,
+  "deaths": 3,
+  "adapters_added": 3,
+  "adapters_removed": 0,
+  "registered_always_equals_live": true,
+  "registered_always_in_engine": true,
+  "max_engine_adapters": 3,
+  "adapter_dirs_on_disk_at_end": 3,
+  "registered_at_end": 3,
+  "engine_adapters_after_release": 0
+ },
+ "prefix_cache": {
+  "cached_tokens": 12416,
+  "prompt_tokens": 22626,
+  "hit_rate": 0.5487492265535225,
+  "section_order": "memory_first"
+ },
+ "wall_seconds": 313.00698974700026
+}

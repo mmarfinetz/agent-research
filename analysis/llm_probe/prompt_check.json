@@ -1,0 +1,45 @@
+{
+ "prompts": 11287,
+ "missing_food_line": 0,
+ "missing_forage_rule": 0,
+ "food_line_disagrees_with_view": 0,
+ "reproduce_legal": {
+  "pool": 344,
+  "sampled": 25
+ },
+ "pool_size": 11287,
+ "strata": {
+  "energy[0.0,0.4)_food_no": {
+   "pool": 2345,
+   "sampled": 25
+  },
+  "energy[0.0,0.4)_food_yes": {
+   "pool": 1470,
+   "sampled": 25
+  },
+  "energy[0.4,0.8)_food_no": {
+   "pool": 1818,
+   "sampled": 25
+  },
+  "energy[0.4,0.8)_food_yes": {
+   "pool": 1075,
+   "sampled": 25
+  },
+  "energy[0.8,1.2)_food_no": {
+   "pool": 974,
+   "sampled": 25
+  },
+  "energy[0.8,1.2)_food_yes": {
+   "pool": 515,
+   "sampled": 25
+  },
+  "energy[1.2,1.5]_food_no": {
+   "pool": 1935,
+   "sampled": 25
+  },
+  "energy[1.2,1.5]_food_yes": {
+   "pool": 1155,
+   "sampled": 25
+  }
+ }
+}

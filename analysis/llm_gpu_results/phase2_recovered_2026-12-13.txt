@@ -1,0 +1,70 @@
+Viability World II | Phase 2 | 6583dcf73c0c6864276b62825c74842ae01fe1b1
+Copied on 2026-12-21 from the displayed outputs of an unsaved Colab tab (warmstart_colab.txt).
+Cell 3 finished 2026-12-13 22:13 UTC, cell 4 finished 2026-12-13 23:08 UTC.
+Values are as displayed (rounded to 6 decimals). The files these cells wrote were not found on Drive.
+
+PILOT (cell 2)
+pilot_seed0 42 genomes, 200 states, 138.6 scoring seconds
+parent_child pairs 35 mean TV 0.014260766096413136
+siblings pairs 6 mean TV 0.01754046231508255
+grandparent_grandchild pairs 26 mean TV 0.01694171503186226
+unrelated_same_generation pairs 165 mean TV 0.06132558733224869
+
+RUN LOG (cell 3)
+sigma0.01_seed1000 2000 steps 175 agents False extinct
+sigma0.02_seed1000 2000 steps 187 agents False extinct
+sigma0.01_seed1001 2000 steps 169 agents False extinct
+sigma0.02_seed1001 2000 steps 181 agents False extinct
+sigma0.01_seed1002 2000 steps 165 agents False extinct
+sigma0.02_seed1002 2000 steps 175 agents False extinct
+sigma0.02_seed1003 2000 steps 209 agents False extinct
+sigma0.02_seed1004 2000 steps 182 agents False extinct
+sigma0.01_seed1000 175 genomes, 200 states, 579.4 scoring seconds
+sigma0.02_seed1000 187 genomes, 200 states, 617.1 scoring seconds
+sigma0.01_seed1001 169 genomes, 200 states, 557.2 scoring seconds
+sigma0.02_seed1001 181 genomes, 200 states, 596.4 scoring seconds
+sigma0.01_seed1002 165 genomes, 200 states, 544.1 scoring seconds
+sigma0.02_seed1002 175 genomes, 200 states, 578.4 scoring seconds
+sigma0.02_seed1003 209 genomes, 200 states, 689.8 scoring seconds
+sigma0.02_seed1004 182 genomes, 200 states, 601.1 scoring seconds
+
+PAIRED GAPS: unrelated minus parent-child TV (paired_tv_gaps.csv)
+seed,sigma0.01,sigma0.02
+1000,0.043885,0.152823
+1001,0.067056,0.185949
+1002,0.058684,0.186354
+
+SUMMARY (heredity_tv_summary.csv)
+group,runs,tv_parent_child_mean,tv_parent_child_ci95_lo,tv_parent_child_ci95_hi,n_parent_child_total,tv_siblings_mean,tv_siblings_ci95_lo,tv_siblings_ci95_hi,n_siblings_total,tv_grandparent_grandchild_mean,tv_grandparent_grandchild_ci95_lo,tv_grandparent_grandchild_ci95_hi,n_grandparent_grandchild_total,tv_unrelated_same_generation_mean,tv_unrelated_same_generation_ci95_lo,tv_unrelated_same_generation_ci95_hi,n_unrelated_same_generation_total
+sigma0.02,5,0.027145,0.025468,0.028630,899,0.034468,0.032047,0.036512,301,0.034375,0.032100,0.036337,844,0.208054,0.186425,0.232619,2742
+sigma0.01,3,0.014753,0.014028,0.015259,488,0.017562,0.016349,0.018333,105,0.017548,0.016538,0.018561,462,0.071295,0.057913,0.082029,1881
+
+LINEAGE REPORT (lineage_report.csv; "..." marks columns the notebook display left out)
+run,max_population,steps,mean_live,frac_steps_at_cap,births,births_per_1000_steps,birth_failures,birth_fail_low_energy,birth_fail_cooldown,...,birth_fail_no_slot,birth_fail_no_free_cell,deaths_starvation,deaths_age,deaths_other,highest_generation,extinct,wall_seconds,agent_steps,seconds_per_agent_step
+sigma0.01_seed1000,20,2000,19.7165,0.8915,168,84.0,16137,0,0,...,16044,93,15,140,0,17,False,1039.605992,39433,0.026364
+sigma0.01_seed1001,20,2000,19.6980,0.8935,162,81.0,18461,0,0,...,18388,73,9,140,0,18,False,1031.827307,39396,0.026191
+sigma0.01_seed1002,20,2000,19.6765,0.8925,158,79.0,18409,0,0,...,18342,67,5,140,0,14,False,1034.609949,39353,0.026290
+sigma0.02_seed1000,20,2000,19.6355,0.8785,180,90.0,13586,0,0,...,13451,135,41,126,0,15,False,1018.059280,39271,0.025924
+sigma0.02_seed1001,20,2000,19.6635,0.8680,174,87.0,16422,0,0,...,16268,154,25,136,0,16,False,1038.945038,39327,0.026418
+sigma0.02_seed1002,20,2000,19.7585,0.9145,168,84.0,15556,0,0,...,15521,35,16,139,0,17,False,1026.715860,39517,0.025982
+sigma0.02_seed1003,20,2000,19.7110,0.8670,202,101.0,13377,0,0,...,13241,136,71,118,0,17,False,1030.981110,39422,0.026152
+sigma0.02_seed1004,20,2000,19.7445,0.9075,175,87.5,14640,0,0,...,14603,37,33,130,0,16,False,1033.149432,39489,0.026163
+
+EPOCH COMPARISON (cell 4, bc_epochs_report.csv, shown transposed)
+adapter,e1,e2,e3
+epochs,1,2,3
+train_seconds,1070.078792,2139.482183,3209.080361
+val_cross_entropy,0.67394,0.636192,0.577374
+val_accuracy,0.754,0.7595,0.785
+val_label_mass,0.998833,0.999435,0.999359
+val_acc_move_toward_food,0.354898,0.319778,0.430684
+val_acc_forage_on_food,1.0,1.0,1.0
+val_acc_reproduce,1.0,1.0,0.972222
+val_acc_wait,0.945607,0.958159,0.949791
+val_acc_move_other,0.540984,0.934426,0.836066
+val_acc_signal,0.0,0.0,0.078652
+probe_p_forage_given_food,0.923528,0.928328,0.920684
+probe_p_toward_given_move,0.441933,0.429396,0.532408
+probe_uniform_move_baseline,0.394022,0.394022,0.394022
+probe_p_reproduce_given_legal,0.72622,0.790044,0.532125
+probe_label_mass,0.998802,0.999312,0.999276

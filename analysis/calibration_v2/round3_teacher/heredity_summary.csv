@@ -1,0 +1,3 @@
+chosen_config_id,inherit,n_seeds,births_total,pooled_r,pooled_slope,runs_with_defined_r,median_run_r,min_run_r,max_run_r,frac_children_same_as_parent,runs_greedy_fixed,runs_restrained_fixed,runs_coexist,mean_greedy_frac_end,mutation_prob,mutation_step
+c134_r00,parent,20,6250,0.9993959273642765,0.9976665142061137,20,0.9990881107436455,0.9979820540739849,0.9999114756296924,0.97536,3,17,0,0.15,0.05,0.05
+c134_r00,random,20,4972,-0.022168111852970452,-0.022570083226589252,20,-0.030093336411759847,-0.15300511729755778,0.07125950575065448,0.4907481898632341,0,0,18,0.44497454705788037,0.05,0.05

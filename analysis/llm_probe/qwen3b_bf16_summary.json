@@ -1,0 +1,294 @@
+{
+ "model": "Qwen/Qwen2.5-3B-Instruct",
+ "dtype": "bfloat16",
+ "device": "cpu",
+ "torch": "2.15.0+cpu",
+ "threads": 4,
+ "n_states": 200,
+ "prompt_tokens": {
+  "mean": 1090.985,
+  "max": 1136
+ },
+ "founder_sigma": 0.02,
+ "mutation_sigma": 0.002,
+ "genome_seed": 0,
+ "seconds_per_model": {
+  "base": 689.5530748210003,
+  "founder_0": 746.082898730001,
+  "founder_1": 729.0373216789994,
+  "founder_2": 728.9594676160013
+ },
+ "seconds_per_state": {
+  "base": 3.4477653741050016,
+  "founder_0": 3.730414493650005,
+  "founder_1": 3.6451866083949973,
+  "founder_2": 3.6447973380800067
+ },
+ "models": {
+  "base": {
+   "n_states": 200,
+   "p_forage_given_food_own": 0.6619032254076476,
+   "n_food_own": 100,
+   "p_forage_given_no_food_own": 0.1823156239012367,
+   "n_no_food_own": 100,
+   "p_toward_food_given_no_food_own_food_visible": 0.1540057054528561,
+   "n_toward_states": 92,
+   "p_move_given_no_food_own_food_visible": 0.4377367502853339,
+   "p_toward_given_move": 0.3607970721487253,
+   "p_reproduce_given_legal": 0.06756290401052117,
+   "n_reproduce_legal": 7,
+   "label_mass_mean": 0.9999671468063945,
+   "label_mass_min": 0.9997994531552972,
+   "mean_probs": [
+    0.0774,
+    0.038,
+    0.0387,
+    0.1365,
+    0.4221,
+    0.1683,
+    0.1166,
+    0.0024,
+    0.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "chance": {
+    "p_forage_given_food_own": 0.0956818181818182,
+    "p_toward": 0.15189393939393941,
+    "p_toward_given_uniform_over_legal_moves": 0.39402173913043476,
+    "p_reproduce_given_legal": 0.0865800865800866
+   },
+   "by_energy_bin": {
+    "[0.0,0.4)": {
+     "p_forage_given_food_own": 0.5713999646576218,
+     "p_forage_given_no_food_own": 0.14678395216973705,
+     "p_toward": 0.13721886859673743,
+     "p_wait": 0.1454504154182451,
+     "label_mass_mean": 0.9999671076807017
+    },
+    "[0.4,0.8)": {
+     "p_forage_given_food_own": 0.6767499121483488,
+     "p_forage_given_no_food_own": 0.17673646623770817,
+     "p_toward": 0.13018546686756957,
+     "p_wait": 0.1294054636255835,
+     "label_mass_mean": 0.999968254315728
+    },
+    "[0.8,1.2)": {
+     "p_forage_given_food_own": 0.7068776436087585,
+     "p_forage_given_no_food_own": 0.1948271891205541,
+     "p_toward": 0.1755381454505315,
+     "p_wait": 0.12236842494136713,
+     "label_mass_mean": 0.9999611268724383
+    },
+    "[1.2,1.5]": {
+     "p_forage_given_food_own": 0.6925853812158614,
+     "p_forage_given_no_food_own": 0.2109148880769474,
+     "p_toward": 0.17021142311259804,
+     "p_wait": 0.06933167260958363,
+     "label_mass_mean": 0.9999720983567099
+    }
+   }
+  },
+  "founder_0": {
+   "n_states": 200,
+   "p_forage_given_food_own": 0.6479216237885325,
+   "n_food_own": 100,
+   "p_forage_given_no_food_own": 0.19605146726464226,
+   "n_no_food_own": 100,
+   "p_toward_food_given_no_food_own_food_visible": 0.20558615817592613,
+   "n_toward_states": 92,
+   "p_move_given_no_food_own_food_visible": 0.5996350380082404,
+   "p_toward_given_move": 0.3472532808526046,
+   "p_reproduce_given_legal": 0.06577003134271249,
+   "n_reproduce_legal": 7,
+   "label_mass_mean": 0.9999836597711692,
+   "label_mass_min": 0.9997700515886161,
+   "mean_probs": [
+    0.0895,
+    0.1193,
+    0.0349,
+    0.1997,
+    0.422,
+    0.0563,
+    0.076,
+    0.0023,
+    0.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "chance": {
+    "p_forage_given_food_own": 0.0956818181818182,
+    "p_toward": 0.15189393939393941,
+    "p_toward_given_uniform_over_legal_moves": 0.39402173913043476,
+    "p_reproduce_given_legal": 0.0865800865800866
+   },
+   "by_energy_bin": {
+    "[0.0,0.4)": {
+     "p_forage_given_food_own": 0.5546530041068433,
+     "p_forage_given_no_food_own": 0.15455944447237285,
+     "p_toward": 0.19462913875427718,
+     "p_wait": 0.09643414779967852,
+     "label_mass_mean": 0.9999806700329879
+    },
+    "[0.4,0.8)": {
+     "p_forage_given_food_own": 0.6770594633798708,
+     "p_forage_given_no_food_own": 0.1549650124474903,
+     "p_toward": 0.1860535490503921,
+     "p_wait": 0.08266438512123496,
+     "label_mass_mean": 0.9999844723283425
+    },
+    "[0.8,1.2)": {
+     "p_forage_given_food_own": 0.6171954673714669,
+     "p_forage_given_no_food_own": 0.2393730790478329,
+     "p_toward": 0.2545279014673779,
+     "p_wait": 0.07830372964666177,
+     "label_mass_mean": 0.999982391684894
+    },
+    "[1.2,1.5]": {
+     "p_forage_given_food_own": 0.7427785602959491,
+     "p_forage_given_no_food_own": 0.23530833309087304,
+     "p_toward": 0.18773365105746673,
+     "p_wait": 0.04650148644988123,
+     "label_mass_mean": 0.999987105038452
+    }
+   }
+  },
+  "founder_1": {
+   "n_states": 200,
+   "p_forage_given_food_own": 0.6787712558391783,
+   "n_food_own": 100,
+   "p_forage_given_no_food_own": 0.16924518577528364,
+   "n_no_food_own": 100,
+   "p_toward_food_given_no_food_own_food_visible": 0.16572610077249642,
+   "n_toward_states": 92,
+   "p_move_given_no_food_own_food_visible": 0.4887801108450517,
+   "p_toward_given_move": 0.36053083214610426,
+   "p_reproduce_given_legal": 0.046816046866089624,
+   "n_reproduce_legal": 7,
+   "label_mass_mean": 0.9999731941915251,
+   "label_mass_min": 0.9999102211791117,
+   "mean_probs": [
+    0.1,
+    0.0287,
+    0.0332,
+    0.164,
+    0.424,
+    0.1211,
+    0.1274,
+    0.0016,
+    0.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "chance": {
+    "p_forage_given_food_own": 0.0956818181818182,
+    "p_toward": 0.15189393939393941,
+    "p_toward_given_uniform_over_legal_moves": 0.39402173913043476,
+    "p_reproduce_given_legal": 0.0865800865800866
+   },
+   "by_energy_bin": {
+    "[0.0,0.4)": {
+     "p_forage_given_food_own": 0.5724400798442401,
+     "p_forage_given_no_food_own": 0.16708396961562524,
+     "p_toward": 0.15336946996633258,
+     "p_wait": 0.14180015230958434,
+     "label_mass_mean": 0.9999717557717096
+    },
+    "[0.4,0.8)": {
+     "p_forage_given_food_own": 0.6552532547741663,
+     "p_forage_given_no_food_own": 0.15833449800681085,
+     "p_toward": 0.12109304679491154,
+     "p_wait": 0.15714516620688732,
+     "label_mass_mean": 0.9999735729288239
+    },
+    "[0.8,1.2)": {
+     "p_forage_given_food_own": 0.7334967030018368,
+     "p_forage_given_no_food_own": 0.17432880918296598,
+     "p_toward": 0.1841392924230975,
+     "p_wait": 0.13076893226941563,
+     "label_mass_mean": 0.9999696270250744
+    },
+    "[1.2,1.5]": {
+     "p_forage_given_food_own": 0.7538949857364702,
+     "p_forage_given_no_food_own": 0.17723346629573242,
+     "p_toward": 0.20022794399049929,
+     "p_wait": 0.07982434489953517,
+     "label_mass_mean": 0.9999778210404919
+    }
+   }
+  },
+  "founder_2": {
+   "n_states": 200,
+   "p_forage_given_food_own": 0.5524317189496477,
+   "n_food_own": 100,
+   "p_forage_given_no_food_own": 0.20409819026659776,
+   "n_no_food_own": 100,
+   "p_toward_food_given_no_food_own_food_visible": 0.19662099868068755,
+   "n_toward_states": 92,
+   "p_move_given_no_food_own_food_visible": 0.5412042070182291,
+   "p_toward_given_move": 0.36228049069962415,
+   "p_reproduce_given_legal": 0.09534139538039199,
+   "n_reproduce_legal": 7,
+   "label_mass_mean": 0.99995813732556,
+   "label_mass_min": 0.9994862615445471,
+   "mean_probs": [
+    0.112,
+    0.0594,
+    0.0425,
+    0.1863,
+    0.3783,
+    0.1437,
+    0.0746,
+    0.0033,
+    0.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "chance": {
+    "p_forage_given_food_own": 0.0956818181818182,
+    "p_toward": 0.15189393939393941,
+    "p_toward_given_uniform_over_legal_moves": 0.39402173913043476,
+    "p_reproduce_given_legal": 0.0865800865800866
+   },
+   "by_energy_bin": {
+    "[0.0,0.4)": {
+     "p_forage_given_food_own": 0.4878284111245412,
+     "p_forage_given_no_food_own": 0.18455025868831432,
+     "p_toward": 0.19182249611932412,
+     "p_wait": 0.0879805285215225,
+     "label_mass_mean": 0.9999589057841657
+    },
+    "[0.4,0.8)": {
+     "p_forage_given_food_own": 0.5998159760162576,
+     "p_forage_given_no_food_own": 0.2852544896751532,
+     "p_toward": 0.13723651237391324,
+     "p_wait": 0.06803868296259223,
+     "label_mass_mean": 0.9999660524439666
+    },
+    "[0.8,1.2)": {
+     "p_forage_given_food_own": 0.5933053249743394,
+     "p_forage_given_no_food_own": 0.2117217557994675,
+     "p_toward": 0.22036428834625107,
+     "p_wait": 0.07893765302094588,
+     "label_mass_mean": 0.9999456087495233
+    },
+    "[1.2,1.5]": {
+     "p_forage_given_food_own": 0.5287771636834531,
+     "p_forage_given_no_food_own": 0.13486625690345583,
+     "p_toward": 0.23344164174214677,
+     "p_wait": 0.06347994766828252,
+     "label_mass_mean": 0.9999619823245841
+    }
+   }
+  }
+ },
+ "tv": {
+  "founder_vs_base_mean": 0.22001787208513682,
+  "between_founders_mean": 0.26581414684173793,
+  "child_vs_parent_mean": null
+ }
+}
