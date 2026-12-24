@@ -67,6 +67,12 @@ class TestPrompts(unittest.TestCase):
                      ("symbols", '{"symbols": [true]}'), ("marks", '{"marks": [[3, 0]]}'), ("teaching", '{"examples": [["x", "Q"]]}')):
             self.assertFalse(g.check_message(t, m)["valid"], t)
 
+    def test_fence_is_reported_but_does_not_pass_the_strict_check(self):
+        d = g.describe_message('```json\n{"note": "food is North"}\n```', "note")
+        self.assertEqual((d["valid"], d["valid_without_fence"], d["names_direction"]), (False, True, True))
+        d = g.describe_message('{"note": "hello"}', "note")
+        self.assertEqual((d["valid"], d["valid_without_fence"], d["names_direction"]), (True, True, False))
+
 
 @unittest.skipUnless(HAS_LLM, "needs torch, transformers and peft")
 class TestWholeScriptOnTinyModel(unittest.TestCase):

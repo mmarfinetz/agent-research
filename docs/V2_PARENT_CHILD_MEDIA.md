@@ -186,4 +186,7 @@ Proposed changes before Phase A (for the researcher to decide):
   notes in at least half of 13 tries. Otherwise repeat with Qwen2.5-3B-Instruct, after asking. Generation is unconstrained
   here, unlike the design's structured generation, so that an invalid output is visible.
 
-Tested here on a tiny random model only. The real weights could not be downloaded in this workspace.
+Added on 2026-12-24 after a 4-state trial of the **base** model on Colab, before any adapter was scored: the base model
+wraps its JSON in a code fence, which the strict check counts as invalid. The report now also gives validity without the
+fence and the number of notes that name a compass direction. Neither changes the pass rule. If the strict check fails
+only because of fences, that is a format problem that structured generation removes, not a reason to change the model.

@@ -153,6 +153,18 @@ def check_message(text: str, medium: str) -> Dict[str, object]:
     return {"valid": bool(ok), "why": "" if ok else "bad values"}
 
 
+FENCE = re.compile(r"^```(?:json)?\s*(.*?)\s*```$", re.DOTALL)
+
+
+def describe_message(text: str, medium: str) -> Dict[str, object]:
+    """The strict check decides the gate. Reported beside it, not deciding: validity once a surrounding code fence is
+    removed, and whether the text names a compass direction."""
+    inner = FENCE.match(text.strip())
+    return {**check_message(text, medium),
+            "valid_without_fence": check_message(inner.group(1) if inner else text, medium)["valid"],
+            "names_direction": bool(re.search(r"\b(north|east|south|west)\b", text, re.IGNORECASE))}
+
+
 # ------------------------------------------------------------------ model work
 def toward_shift(probs: np.ndarray, states: Sequence[Dict[str, object]]) -> np.ndarray:
     m = probs[:, :4] / np.clip(probs[:, :4].sum(1, keepdims=True), 1e-12, None)
@@ -304,7 +316,7 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
                     new = y[0, x["input_ids"].shape[1]:]
                     text = tok.decode(new, skip_special_tokens=True)
                     written.append({"model": name, "medium": medium, "state": k, "tokens": int(len(new)), "text": text,
-                                    **check_message(text, medium)})
+                                    **describe_message(text, medium)})
             got = [w for w in written if w["model"] == name]
             print(name, "valid messages:", {m: f"{sum(w['valid'] for w in got if w['medium'] == m)}/{len(parents)}" for m in WRITER_TASKS}, flush=True)
 
@@ -328,7 +340,10 @@ def report(out: Path) -> None:
     print("\nGate 0c: messages that fit their schema")
     for name in dict.fromkeys(w["model"] for w in d["writer"]):
         got = [w for w in d["writer"] if w["model"] == name]
-        print(f"{name:10s}", {m: f"{sum(w['valid'] for w in got if w['medium'] == m)}/{sum(w['medium'] == m for w in got)}" for m in WRITER_TASKS})
+        for key, label in (("valid", "strict"), ("valid_without_fence", "without code fence")):
+            print(f"{name:10s} {label:19s}", {m: f"{sum(w[key] for w in got if w['medium'] == m)}/{sum(w['medium'] == m for w in got)}" for m in WRITER_TASKS})
+        notes = [w for w in got if w["medium"] == "note"]
+        print(f"{name:10s} notes that name a direction: {sum(w['names_direction'] for w in notes)}/{len(notes)}")
     print("\nTen notes, verbatim (founder base, or base if there is none):")
     names = list(dict.fromkeys(w["model"] for w in d["writer"]))
     pick = names[1] if len(names) > 1 else (names[0] if names else None)
