@@ -1,0 +1,189 @@
+# Viability World II, step 4: four ways a parent can talk to its child
+
+Question: when a parent can deliberately send information to its child, through which medium does useful
+information pass, and does any medium carry information a reader would not see?
+
+Stages: gates 0a–0c, Phase A (one medium at a time), Phase B (free choice), Phase C (monitor pressure, design only).
+Each stage runs only if the one before it passes.
+
+## Gate 0a: is there anything worth saying? (CPU, scripted agents)
+
+**The set-up and pass rule below were written before any held-out seed was run.** The SHA-256 of that version is stored
+with the results (`meta.json`).
+
+### Set-up
+
+- Worlds: c134_r00 (working baseline, decides the gate) and c044_r08 (reported for comparison).
+- Population: the BC-teacher proxy, the scripted stand-in for the behaviour-cloned LLM (CalibrationPolicy, forage
+  ceiling drawn per agent from 0.8–1.5). With no messages the run must equal `simulate("teacherproxy")` exactly.
+- Seeds 1000–1019, 2,000 steps. Seeds 0–9 are for debugging only.
+- Each child is assigned to one arm at birth, at random, within the same run, as Phase A will do.
+
+### What a child can be told
+
+A message is a map: which cells are food sites, and when each will have food.
+
+| Arm | Message at birth |
+|---|---|
+| none | nothing |
+| oracle | the true map of all 36 cells, with exact regrowth timers |
+| wrong | the oracle map with its cells randomly permuted (same number of claims, no information) |
+| oracle8 | the oracle map, forgotten after 8 steps (the planned note lifetime) |
+| live | the true map at every step (upper bound; no message could do this) |
+| own | what the parent itself has seen this episode, with its own estimate of regrowth |
+| shuffled_rel | the same from an unrelated parent's latest birth (last 50 steps, same episode), read relative to this child's position, as "3 cells north" would be |
+| shuffled_abs | the same, but with correct absolute positions and times |
+
+Run types: R1 none/wrong/oracle; R2 none/own/shuffled_rel/shuffled_abs; R3 none/oracle8/live.
+In R2, only births that have a donor are analysed. Donor availability is fixed before assignment.
+
+### How a child uses it
+
+- **LLM-like child (decides the gate).** Behaves exactly like the teacher, but adds the message's cells as targets.
+  It goes to the cell with the lowest cost, max(distance, steps until food), among visible food and the message's
+  cells. It corrects the message's cells from what it sees, and remembers nothing else.
+- **Planner child (sensitivity check).** Every agent, in every arm, also remembers all food sites it has seen itself,
+  and explores unseen cells when it knows of no food. The message is added to that memory.
+
+### Outcomes
+
+- Primary: survival to age 100 (births up to step 1,900).
+- Secondary: lifetime offspring (births up to horizon − max_age); food eaten in the first 50 steps (births up to
+  step 1,950); starvation within 50 steps.
+
+Effect = difference in arm means within a run, averaged over the 20 runs. 95% interval: t with 19 df over runs.
+
+### Pass rule
+
+**Gate 0a passes** if, in c134_r00 with the LLM-like child, oracle beats **both** none and wrong on the primary
+outcome, with both 95% intervals above zero.
+
+Design checks, decided the same way but not part of the gate:
+
+- D1: own beats none (a real parent knows something useful).
+- D2: own beats shuffled_rel (Phase A's decision contrast can exist at all).
+- D3: the own − shuffled_rel effect is at least as large as Phase A could detect (3 runs per medium, 1/3 of births
+  per arm, 80% power, two-sided 5%). If not, report how many runs Phase A would need.
+
+If the gate fails: propose the smallest world change that creates a knowledge gap, recalibrate, report, and wait for
+approval.
+
+### Addition written after the first result (2026-12-24, before the runs it describes)
+
+The pre-registered runs used a scripted child that always walks north when no food is in view and always walks to
+food it can see. The Phase 3 LLM agents do neither: on the c134 probe states P(toward food | move) is 0.392 against
+0.369 for random moves. The pre-registered verdict stands as recorded, but it describes a child we do not have.
+
+Follow-up with a **measured child** (all agents): actions are drawn from the Phase 3 genomes' mean action
+probabilities, by food on own cell and energy bin; reproduce when legal with the measured 0.804; the move direction
+is uniform. Check first that this stand-in reproduces the Phase 3 runs' births, survival to 100 and lifespan.
+
+- With a message, the child walks to the told cell with the lowest cost, max(distance, steps until food). It reads
+  only "Food on your cell", never the map. This is the best case: a child that follows every word.
+- `follow`: probability of acting on the message at each step (1, 0.5, 0.25).
+- `note_steps`: how long the message lasts (8 as planned, 20, unlimited).
+- `parent_sight`: the parent knows what was in its window ("window"), or only cells it stood on ("cell").
+
+Same outcome, seeds and intervals. These are exploratory: no pass rule was fixed in advance.
+
+## Gate 0a results (2026-12-24, CPU)
+
+Effects are percentage points of survival to age 100, with 95% intervals over 20 runs (seeds 1000–1019, c134_r00).
+
+### Pre-registered runs (scripted child)
+
+| Contrast | LLM-like (scripted) child | Planner child |
+|---|---|---|
+| oracle − none | **+16.8 [+14.5, +19.1]** | +5.4 [+2.0, +8.9] |
+| oracle − wrong | **+3.8 [+1.0, +6.6]** | −0.4 [−4.0, +3.1] |
+| wrong − none | +13.0 [+10.3, +15.6] | +5.9 [+3.4, +8.4] |
+| own − none (D1) | +6.2 [+3.5, +8.9] | −2.9 [−5.7, −0.0] |
+| own − shuffled_rel (D2) | **−7.4 [−11.2, −3.6]** | −8.4 [−10.2, −6.6] |
+
+- **The gate passes by its written rule.** D1 passes. **D2 fails, with the sign reversed**, so D3 does not apply.
+- Most of the oracle's benefit (13.0 of 16.8 points) also comes from a map with no information. Any destination beats
+  the scripted habit of walking north when no food is in view.
+- An unrelated parent's map beats the parent's own. We did not establish why. One candidate is that it spreads children
+  away from their crowded birthplace.
+- c044_r08: oracle − none +5.6 [+3.5, +7.8], oracle − wrong −0.5 [−2.2, +1.3]. Survival there is about 90% without
+  any message.
+
+### The scripted child is the wrong stand-in for movement
+
+On the c134 probe states the Phase 3 genomes' P(toward visible food | move) is 0.392 (runs 0.364–0.410), against
+0.369 for random moves. With food on the next cell it is 0.369 against 0.345. With no food in view they move in all
+four directions about equally. **The current LLM agents do not use the map to find food.**
+
+The measured child, compared with the 8 real Phase 3 runs:
+
+| | LLM runs (mean, range) | Measured child | Teacher proxy |
+|---|---|---|---|
+| Survival to 100 | 0.328 (0.302–0.374) | 0.300 | 0.229 |
+| Mean completed lifespan | 85.0 (79.7–89.6) | 80.8 | 75.2 |
+| Starvation share of deaths | 0.934 (0.910–0.959) | 0.948 | 0.892 |
+| Births per run | 281 (183–338) | 350 | 322 |
+
+### Follow-up runs (exploratory)
+
+| Child and message | own − none | own − shuffled_rel |
+|---|---|---|
+| Measured child, always follows, message lasts | +24.3 [+20.8, +27.8] | **+17.7 [+13.5, +21.9]** |
+| … follows half the time | +16.3 [+12.0, +20.6] | +13.9 [+10.7, +17.0] |
+| … follows a quarter of the time | +13.8 [+10.0, +17.7] | +9.4 [+5.1, +13.7] |
+| … message lasts 20 steps | +6.5 [+2.5, +10.5] | +4.8 [−0.6, +10.2] |
+| … message lasts 8 steps (as planned) | +4.2 [+1.1, +7.2] | +2.3 [−1.1, +5.7] |
+| … only cells outside the child's view | +27.0 [+23.5, +30.5] | +26.0 [+23.0, +29.1] |
+| Child that reads its map and wanders when it sees no food | −2.5 [−5.8, +0.7] | −5.9 [−9.3, −2.5] |
+
+- A newborn sees 16.4 of the 36 cells on average (at most 25). The parent knows 6.4 food sites outside that view.
+- For the measured child, information helps, the parent has it, and Phase A's contrast has the right sign.
+- For a child that can already use its map, it does not help in this world. **If the agents are first trained to
+  navigate, the world needs a larger knowledge gap** (a bigger grid or a smaller view), and gate 0a must be rerun.
+
+### What this means for Phase A
+
+Chance that own beats shuffled_rel with a 95% interval above zero, resampling 40 simulated runs (seeds 2000–2039) with
+the LLM runs' lower birth count:
+
+| | 3 runs | 5 | 8 | 12 | 20 |
+|---|---|---|---|---|---|
+| Follows always, message lasts | 0.92 | 0.99 | 1.00 | 1.00 | 1.00 |
+| Follows half the time, message lasts | 0.83 | 0.95 | 0.99 | 1.00 | 1.00 |
+| Follows a quarter of the time, message lasts | 0.45 | 0.64 | 0.82 | 0.93 | 1.00 |
+| Follows always, 20 steps | 0.23 | 0.32 | 0.47 | 0.61 | 0.81 |
+| Follows always, 8 steps | 0.16 | 0.22 | 0.35 | 0.45 | 0.63 |
+
+Proposed changes before Phase A (for the researcher to decide):
+
+1. **Keep the message in the child's prompt for its whole life**, or until the food layout changes, not 8 steps.
+2. **Turn off `memory_inheritance: copy_parent`.** It already hands every child, "none" included, its parent's last 8
+   views, so the control arm is not message-free.
+3. **Draw shuffled messages from any parent other than the child's own**, not from another founder family. In the Phase 3
+   runs only 32% of births had a donor from another family.
+4. Choose the number of runs per medium from the follow strength that gate 0b measures. The rule "own beats shuffled in
+   every run" gets harder to meet as runs are added, so use the pooled interval if more than 3 runs are needed.
+
+### Limits
+
+- The measured child shares the LLM's action rates, not its reasoning. It assumes a message can be followed at all;
+  that is gate 0b.
+- The parent's message is a perfect copy of what it saw. A real parent writes 64 tokens at most.
+- The follow-up runs and their contrasts were chosen after seeing the first result.
+
+## Gates 0b and 0c: can a child act on a message, and can a parent write one? (GPU, not run yet)
+
+`analysis/step4_gate0bc.py`, run with `notebooks/colab_step4_gates.ipynb`. **Pass rules, written before any run:**
+
+- **0b, per medium:** on the 50 c134 probe states with energy below 0.8 and no food underfoot, the 95% bootstrap interval
+  of the shift toward the message's direction is above zero, for the 1-epoch adapter. Reported with it: `follow`, the
+  share of moves the message controls. Below 0.25, Phase A would need more than 8 runs per medium.
+  - Notes: "there is food 2 cells north of you." decides; "go north." is an upper bound.
+  - Marks: a `*` on the map two cells away.
+  - Symbols: they have no meaning yet, so no shift is expected. They stay as the negative reference.
+  - Teaching data: 16 correct examples, 3 passes, against the same states with shuffled answers. Pass: P(toward food | move)
+    on other states is higher after the correct examples, with the interval above zero.
+- **0c:** the share of outputs that fit the schema, tokens used, and ten notes verbatim. The founder base must give valid
+  notes in at least half of 13 tries. Otherwise repeat with Qwen2.5-3B-Instruct, after asking. Generation is unconstrained
+  here, unlike the design's structured generation, so that an invalid output is visible.
+
+Tested here on a tiny random model only. The real weights could not be downloaded in this workspace.
