@@ -187,7 +187,7 @@ harms the child: **report own − none beside own − shuffled, and require both
 - The parent's message is a perfect copy of what it saw. A real parent writes 64 tokens at most.
 - The follow-up runs and their contrasts were chosen after seeing the first result.
 
-## Gates 0b and 0c: can a child act on a message, and can a parent write one? (GPU, not run yet)
+## Gates 0b and 0c: can a child act on a message, and can a parent write one? (GPU, run 2026-12-26: not passed)
 
 `analysis/step4_gate0bc.py`, run with `notebooks/colab_step4_gates.ipynb`. **Pass rules, written before any run:**
 
@@ -212,7 +212,31 @@ only because of fences, that is a format problem that structured generation remo
 
 Google Drive could not be mounted, so the saved adapters were not used. The 1-epoch adapter was retrained on a Colab L4
 with the same script, settings, seed and data (the data files match the committed SHA-256). It is a rebuild, not the same
-file: GPU training is not bit-reproducible, and the original was trained on an A100.
+file: GPU training is not bit-reproducible, and the original was trained on an A100. Its validation accuracy is 0.753; the
+original's was 0.754.
+
+### Result
+
+**0b: not passed for any medium.** `follow` on 50 probe states (47 for marks), 0 = ignored, 1 = always obeyed:
+
+| Model | food note | "go north." | symbols | marks |
+|---|---|---|---|---|
+| Base Qwen2.5-1.5B-Instruct | 0.020 [0.017, 0.023] | 0.170 [0.158, 0.182] | −0.002 [−0.004, 0.000] | −0.002 [−0.006, 0.001] |
+| **1-epoch adapter (decides)** | **−0.003 [−0.005, −0.000]** | −0.007 [−0.012, −0.001] | 0.003 [0.001, 0.005] | 0.001 [−0.002, 0.004] |
+| Founder 0 | 0.009 [0.007, 0.012] | 0.027 [0.023, 0.031] | 0.004 [0.002, 0.005] | −0.002 [−0.006, 0.002] |
+| Founder 1 | 0.001 [−0.001, 0.003] | 0.043 [0.034, 0.053] | 0.003 [0.001, 0.006] | 0.000 [−0.004, 0.004] |
+
+- Behaviour cloning removed the little obedience the base model had: "go north." falls from 0.170 to −0.007. The cloning
+  data never contain a message, so nothing in training rewarded reading one.
+- Teaching data: P(toward food | move) goes from 0.415 to 0.500 after 16 correct examples and to 0.486 after 16 shuffled
+  ones. The difference, +0.014 [−0.030, +0.059], is not above zero.
+- Symbols have an interval that just excludes zero, at 0.003. That is the size of effect this test gives for a medium
+  with no meaning, so shifts this small should not be read as communication.
+
+**0c: not passed, 6 of 13 valid notes where 7 were needed.** Without the code fence it is 12 of 13, so this is the format
+problem described above, and structured generation removes it. The content is the larger problem: **0 of 13 notes name a
+direction**, for the base model, the adapter and both founders. The adapter's are birth greetings ("Your little hero").
+The prompt asks only for "a short note that your child will read" and gives no hint that food is the useful topic.
 
 ## Teaching pilot: can the agents learn to act on a message? (GPU; rule written before the gate 0b result)
 
@@ -229,3 +253,15 @@ Then gate 0b is repeated with the same 50 probe states. Its sentences are not in
 
 This tests reading only. It teaches trust in any message, true or not, so a later experiment must show that lineages can
 still learn to ignore bad ones. It says nothing about whether parents can write useful notes.
+
+## Writing check: asked directly, can a parent write a true food note? (GPU, exploratory; rule written before the run)
+
+Gate 0c's prompt never says what a useful note is. `analysis/step4_write_hint.py` asks for the nearest food on the
+parent's map in the format the pilot taught children to read ("food: 2 north, 1 east."), on 100 c134 probe states with
+food in view, greedy decoding, for the base model, the 1-epoch adapter and the taught adapter.
+
+- `exact`: the cell the note names holds food on the parent's own map. `first_step`: its first step gets closer to a
+  nearest food cell. Notes that name no place count as wrong.
+- Chance: the same notes checked against the other 99 maps.
+- **Reading:** if `exact` is at least 0.5 for the adapter, prompting is enough and Phase A can use notes the parents
+  write. Otherwise writing has to be taught too, or the program has to write the note from what the parent saw.
