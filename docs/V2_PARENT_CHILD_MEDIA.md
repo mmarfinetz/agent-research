@@ -155,13 +155,30 @@ the LLM runs' lower birth count:
 
 Proposed changes before Phase A (for the researcher to decide):
 
-1. **Keep the message in the child's prompt for its whole life**, or until the food layout changes, not 8 steps.
+1. **Keep the message for the child's whole life, but re-write its directions from the child's current position at
+   every step.** The prompt never tells an agent where it is, so a fixed "2 cells north" goes wrong as soon as the
+   child moves. See the correction below. (The first version of this point left that out.)
 2. **Turn off `memory_inheritance: copy_parent`.** It already hands every child, "none" included, its parent's last 8
    views, so the control arm is not message-free.
 3. **Draw shuffled messages from any parent other than the child's own**, not from another founder family. In the Phase 3
    runs only 32% of births had a donor from another family.
 4. Choose the number of runs per medium from the follow strength that gate 0b measures. The rule "own beats shuffled in
    every run" gets harder to meet as runs are added, so use the pooled interval if more than 3 runs are needed.
+
+### Correction: a lasting note must follow the child (2026-12-26, exploratory)
+
+The follow-up runs above assume a child that keeps track of its own moves. A child that reads "2 cells north" literally
+from wherever it stands behaves differently (measured child, always follows, 20 runs, seeds 1000–1019):
+
+| Message | own − none | own − shuffled_rel |
+|---|---|---|
+| Keeps track of its moves, message lasts | +28.1 [+25.7, +30.5] | +18.5 [+15.9, +21.1] |
+| Literal, message lasts | **−10.9 [−14.4, −7.5]** | +7.9 [+5.5, +10.3] |
+| Literal, 8 steps | −0.4 [−3.0, +2.2] | +2.1 [+0.0, +4.2] |
+| Literal, 3 steps | +3.2 [+1.2, +5.3] | +4.3 [+1.9, +6.7] |
+
+A fixed lasting note lowers survival. Own still beats shuffled there, so Phase A's rule could "pass" for a message that
+harms the child: **report own − none beside own − shuffled, and require both to be above zero.**
 
 ### Limits
 

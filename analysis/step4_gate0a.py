@@ -168,7 +168,7 @@ def shift(message: Sequence[float], size: int, dx: int, dy: int, dt: int) -> Lis
 def run(env_config: Mapping[str, object], arms: Sequence[str], seed: int, horizon: int = 2000,
         planner: bool = False, only_when_blind: bool = False, wander: bool = False,
         measured: Optional[Mapping[str, object]] = None, follow: float = 1.0, note_steps: Optional[int] = None,
-        parent_sight: str = "window", scope: str = "all") -> Dict[str, object]:
+        parent_sight: str = "window", scope: str = "all", literal: bool = False) -> Dict[str, object]:
     """One lineage run. Returns per-child rows and the lineage table.
 
     Exploratory options, off in the pre-registered runs: ``only_when_blind`` (see :func:`choose`); ``wander``: every
@@ -176,7 +176,8 @@ def run(env_config: Mapping[str, object], arms: Sequence[str], seed: int, horizo
     ``measured``: every agent draws actions from this table of LLM probabilities (see :func:`measured_action`) and a
     child acts on its message with probability ``follow`` per step; ``note_steps``: messages are forgotten after this
     many steps; ``parent_sight`` "cell": parents know only the cells they stood on; ``scope`` "unseen" / "seen": the
-    message keeps only cells outside / inside the child's own window at birth.
+    message keeps only cells outside / inside the child's own window at birth; ``literal``: the child reads "2 cells
+    north" from wherever it stands now, as an agent that is not told its position must, and never corrects the message.
     """
     env = QuietWorld(seed=seed, **dict(env_config))
     env.reset(seed=seed)
@@ -242,9 +243,12 @@ def run(env_config: Mapping[str, object], arms: Sequence[str], seed: int, horizo
                         told[uid] = actual
                     elif age >= (NOTE_STEPS if row["arm"] == "oracle8" else note_steps or INF):
                         told[uid] = [INF] * n_cells
-                    else:
+                    elif not literal:
                         look(told[uid], cell, food, own_cell if measured else geo, now, regrow, learn=False)
                     known = told[uid]
+                    if literal:
+                        known = shift(known, size, cell // size - row["born_cell"] // size,
+                                      cell % size - row["born_cell"] % size, 0)
                 if planner:
                     # what an agent has seen itself overrides a message about the same cell
                     known = own[uid] if known is None else [o if o != INF else k for o, k in zip(own[uid], known)]

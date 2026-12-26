@@ -169,6 +169,15 @@ class TestRuns(unittest.TestCase):
         for k in ("seen", "unseen", "short"):
             self.assertNotEqual(runs["all"], runs[k], k)
 
+    def test_literal_reading_differs_once_the_child_moves(self):
+        env = g.load_env_config("c134")
+        table = TestMeasuredChild().table(2)
+        table["cdf"][1] = [np.cumsum(np.eye(12)[g.FORAGE])] * 4
+        a = g.run(env, ("own",), 2, horizon=300, measured=table)["lineage"]
+        self.assertNotEqual(a, g.run(env, ("own",), 2, horizon=300, measured=table, literal=True)["lineage"])
+        first = {k: g.run(env, ("own",), 2, horizon=300, measured=table, note_steps=1, literal=k)["lineage"] for k in (True, False)}
+        self.assertEqual(first[True], first[False])  # one step after birth the child has not moved yet
+
     def test_messages_change_behaviour(self):
         env = g.load_env_config("c134")
         base = g.run(env, ("none",), 2, horizon=400)["lineage"]
