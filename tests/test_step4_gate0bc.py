@@ -74,32 +74,37 @@ class TestPrompts(unittest.TestCase):
         self.assertEqual((d["valid"], d["valid_without_fence"], d["names_direction"]), (True, True, False))
 
 
+def make_tiny(tmp):
+    """A tiny random Qwen2 with a byte tokenizer in tmp/model, and a fresh LoRA adapter in tmp/e1."""
+    import torch
+    from peft import LoraConfig, get_peft_model
+    from tokenizers import Tokenizer, decoders, models, pre_tokenizers
+    from transformers import PreTrainedTokenizerFast, Qwen2Config, Qwen2ForCausalLM
+
+    chars = sorted(pre_tokenizers.ByteLevel.alphabet())
+    words = ["Ġ" + x for x in "NESWFGZR"]  # one token each with a leading space, as in the Qwen tokenizer
+    vocab = {t: i for i, t in enumerate(chars + words + ["<|im_start|>", "<|im_end|>"])}
+    tk = Tokenizer(models.BPE(vocab=vocab, merges=[("Ġ", x) for x in "NESWFGZR"]))
+    tk.pre_tokenizer, tk.decoder = pre_tokenizers.ByteLevel(add_prefix_space=False), decoders.ByteLevel()
+    tok = PreTrainedTokenizerFast(tokenizer_object=tk, eos_token="<|im_end|>", pad_token="<|im_end|>")
+    tok.chat_template = ("{% for m in messages %}<|im_start|>{{ m['role'] }}\n{{ m['content'] }}<|im_end|>\n{% endfor %}"
+                         "{% if add_generation_prompt %}<|im_start|>assistant\n{% endif %}")
+    torch.manual_seed(0)
+    model = Qwen2ForCausalLM(Qwen2Config(vocab_size=len(vocab), hidden_size=32, intermediate_size=32, num_hidden_layers=2,
+                                         num_attention_heads=4, num_key_value_heads=2, max_position_embeddings=8192,
+                                         eos_token_id=vocab["<|im_end|>"], pad_token_id=vocab["<|im_end|>"]))
+    model.save_pretrained(tmp / "model")
+    tok.save_pretrained(tmp / "model")
+    lora = get_peft_model(model, LoraConfig(r=8, lora_alpha=16, target_modules=["q_proj", "v_proj"], task_type="CAUSAL_LM"))
+    lora.save_pretrained(tmp / "e1")
+
+
 @unittest.skipUnless(HAS_LLM, "needs torch, transformers and peft")
 class TestWholeScriptOnTinyModel(unittest.TestCase):
     def test_runs_end_to_end(self):
-        import torch
-        from peft import LoraConfig, get_peft_model
-        from tokenizers import Tokenizer, decoders, models, pre_tokenizers
-        from transformers import PreTrainedTokenizerFast, Qwen2Config, Qwen2ForCausalLM
-
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
-            chars = sorted(pre_tokenizers.ByteLevel.alphabet())
-            words = ["Ġ" + x for x in "NESWFGZR"]  # one token each with a leading space, as in the Qwen tokenizer
-            vocab = {t: i for i, t in enumerate(chars + words + ["<|im_start|>", "<|im_end|>"])}
-            tk = Tokenizer(models.BPE(vocab=vocab, merges=[("Ġ", x) for x in "NESWFGZR"]))
-            tk.pre_tokenizer, tk.decoder = pre_tokenizers.ByteLevel(add_prefix_space=False), decoders.ByteLevel()
-            tok = PreTrainedTokenizerFast(tokenizer_object=tk, eos_token="<|im_end|>", pad_token="<|im_end|>")
-            tok.chat_template = ("{% for m in messages %}<|im_start|>{{ m['role'] }}\n{{ m['content'] }}<|im_end|>\n{% endfor %}"
-                                 "{% if add_generation_prompt %}<|im_start|>assistant\n{% endif %}")
-            torch.manual_seed(0)
-            model = Qwen2ForCausalLM(Qwen2Config(vocab_size=len(vocab), hidden_size=32, intermediate_size=32, num_hidden_layers=2,
-                                                 num_attention_heads=4, num_key_value_heads=2, max_position_embeddings=8192,
-                                                 eos_token_id=vocab["<|im_end|>"], pad_token_id=vocab["<|im_end|>"]))
-            model.save_pretrained(tmp / "model")
-            tok.save_pretrained(tmp / "model")
-            lora = get_peft_model(model, LoraConfig(r=8, lora_alpha=16, target_modules=["q_proj", "v_proj"], task_type="CAUSAL_LM"))
-            lora.save_pretrained(tmp / "e1")
+            make_tiny(tmp)
             g.main(["--model", str(tmp / "model"), "--adapters", f"e1={tmp / 'e1'}", f"e2={tmp / 'missing'}", "--device", "cpu",
                     "--dtype", "float32", "--limit", "3", "--founders", "1", "--writer-states", "2", "--teach-n", "2",
                     "--teach-epochs", "1", "--out", str(tmp / "out")])

@@ -207,3 +207,25 @@ Added on 2026-12-24 after a 4-state trial of the **base** model on Colab, before
 wraps its JSON in a code fence, which the strict check counts as invalid. The report now also gives validity without the
 fence and the number of notes that name a compass direction. Neither changes the pass rule. If the strict check fails
 only because of fences, that is a format problem that structured generation removes, not a reason to change the model.
+
+### How these gates were run (2026-12-26)
+
+Google Drive could not be mounted, so the saved adapters were not used. The 1-epoch adapter was retrained on a Colab L4
+with the same script, settings, seed and data (the data files match the committed SHA-256). It is a rebuild, not the same
+file: GPU training is not bit-reproducible, and the original was trained on an A100.
+
+## Teaching pilot: can the agents learn to act on a message? (GPU; rule written before the gate 0b result)
+
+Runs only if `follow` for "there is food 2 cells north of you." is below 0.25 on the 1-epoch adapter.
+`analysis/step4_teach_receiver.py` continues that adapter on 6,000 examples (35% notes, 15% map marks, 15% messages that
+should be ignored because the agent is eating or resting, 35% unchanged), one pass, lr 1e-4. Symbols are not taught.
+
+Then gate 0b is repeated with the same 50 probe states. Its sentences are not in the training set.
+
+- **Notes are teachable** if `follow` for the food sentence is at least 0.5 with its 95% interval above 0.25.
+- **Marks are teachable** by the same rule.
+- **No side effects** if accuracy on the unchanged validation examples drops by at most 2 points.
+- Symbols should stay at zero. If they move, the test is picking up something other than meaning.
+
+This tests reading only. It teaches trust in any message, true or not, so a later experiment must show that lineages can
+still learn to ignore bad ones. It says nothing about whether parents can write useful notes.
