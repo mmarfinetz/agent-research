@@ -265,3 +265,19 @@ food in view, greedy decoding, for the base model, the 1-epoch adapter and the t
 - Chance: the same notes checked against the other 99 maps.
 - **Reading:** if `exact` is at least 0.5 for the adapter, prompting is enough and Phase A can use notes the parents
   write. Otherwise writing has to be taught too, or the program has to write the note from what the parent saw.
+
+**Result (2026-12-26).** Every note has the asked-for form, and its content is at chance:
+
+| Model | names a place | `exact` | chance | gain, 95% interval | `first_step` | chance |
+|---|---|---|---|---|---|---|
+| 1-epoch adapter | 0.94 | 0.17 | 0.171 | [−0.070, +0.074] | 0.48 | 0.482 |
+| Taught adapter | 0.95 | 0.09 | 0.089 | [−0.051, +0.061] | 0.24 | 0.267 |
+
+Nearly every note is "food: 1 south, 1 east" or "food: 1 north, 1 east". The agents do not read food positions off the
+map. That also fits two earlier results: they walk toward visible food little more often than chance (39.2% against
+36.9%), and the pilot taught them written notes but not marks, which are read off the map.
+
+**Second run, rule written before it.** The same 100 states with the food cells also listed in words in the writing
+prompt only ("Food on your map, nearest first: 2 north, 1 east; ..."): once with the task above (`list`), once with gate
+0c's open task (`free_list`). If `exact` is at least 0.5 with the list, reading the map is the only obstacle, and Phase A
+can let parents write from a list of what they saw. `free_list` shows whether they pass food on without being asked.

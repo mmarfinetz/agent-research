@@ -44,6 +44,12 @@ class TestScoring(unittest.TestCase):
         self.assertNotIn("Reply with exactly one action label", p)
         self.assertEqual(p.count("Reply with JSON only"), 1)
 
+    def test_listed_food_is_exactly_the_food_on_the_map(self):
+        for s in STATES:
+            line = h.writer_prompt(s["prompt"], "list").split("nearest first: ")[1].split("\n")[0].rstrip(".")
+            self.assertEqual({h.offset_of(part) for part in line.split("; ")}, h.food_cells(s["prompt"]) - {(0, 0)})
+        self.assertNotIn("nearest first", h.writer_prompt(STATES[0]["prompt"], "map"))
+
 
 @unittest.skipUnless(HAS_LLM, "needs torch, transformers and peft")
 class TestTiny(unittest.TestCase):
@@ -52,11 +58,11 @@ class TestTiny(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
             make_tiny(tmp)
-            h.main(["--model", str(tmp / "model"), "--adapters", f"e1={tmp / 'e1'}", f"msg={tmp / 'e1'}", "--n", "4", "--batch", "3",
+            h.main(["--model", str(tmp / "model"), "--adapters", f"e1={tmp / 'e1'}", f"msg={tmp / 'e1'}", "--n", "4", "--batch", "3", "--variants", "map", "list", "free_list",
                     "--device", "cpu", "--dtype", "float32", "--out", str(tmp / "out")])
             d = json.loads((tmp / "out/write_hint.json").read_text())
-            self.assertEqual(set(d["raw"]), {"base", "e1", "msg"})
-            self.assertEqual(len(d["raw"]["e1"]), 4)
+            self.assertEqual(set(d["raw"]), {f"{m}/{v}" for m in ("base", "e1", "msg") for v in h.VARIANTS})
+            self.assertEqual(len(d["raw"]["e1/list"]), 4)
 
 
 if __name__ == "__main__":

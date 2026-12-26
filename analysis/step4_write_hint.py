@@ -26,7 +26,7 @@ for p in (str(ROOT), str(ROOT / "analysis")):
         sys.path.insert(0, p)
 
 from step4_gate0bc import FENCE  # noqa: E402
-from step4_teach_receiver import first_step, grid_of  # noqa: E402
+from step4_teach_receiver import first_step, grid_of, words  # noqa: E402
 
 TASK = ('Write a short note that tells your child where the nearest food on your map is, counted in cells from you, in the '
         'form "food: <number> <north or south>, <number> <east or west>." Leave out a part that is zero. '
@@ -35,8 +35,17 @@ PART = re.compile(r"(\d+)\s*(?:steps?|cells?)?\s*(?:to the\s+)?(north|south|east
 AXIS = {"north": (-1, 0), "south": (1, 0), "west": (0, -1), "east": (0, 1)}
 
 
-def writer_prompt(state_prompt: str) -> str:
-    return state_prompt.split("Legal actions:")[0].rstrip() + "\n\nYou have just produced an offspring next to you. " + TASK
+FREE = 'Write a short note that your child will read. Reply with JSON only: {"note": "<text>"}'  # gate 0c's wording
+VARIANTS = {"map": (TASK, False), "list": (TASK, True), "free_list": (FREE, True)}  # task text, food also listed in words
+
+
+def writer_prompt(state_prompt: str, variant: str = "map") -> str:
+    task, listed = VARIANTS[variant]
+    seen = ""
+    if listed:
+        cells = sorted(food_cells(state_prompt), key=lambda c: (abs(c[0]) + abs(c[1]), c))
+        seen = "\nFood on your map, nearest first: " + "; ".join(words(*c)["w"] for c in cells) + "."
+    return state_prompt.split("Legal actions:")[0].rstrip() + seen + "\n\nYou have just produced an offspring next to you. " + task
 
 
 def read_note(raw: str) -> Optional[str]:
@@ -94,6 +103,7 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     ap.add_argument("--adapters", nargs="*", default=[], help="name=folder")
     ap.add_argument("--states", default=str(ROOT / "analysis/llm_probe_c134/states.json"))
     ap.add_argument("--out", default=str(ROOT / "runs/step4_write_hint"))
+    ap.add_argument("--variants", nargs="*", default=["map"], choices=list(VARIANTS))
     ap.add_argument("--n", type=int, default=100)
     ap.add_argument("--batch", type=int, default=20)
     ap.add_argument("--device", default="cuda")
@@ -112,8 +122,8 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     tok = AutoTokenizer.from_pretrained(args.model, padding_side="left")
     if tok.pad_token_id is None:
         tok.pad_token = tok.eos_token
-    chats = [tok.apply_chat_template([{"role": "user", "content": writer_prompt(s["prompt"])}], tokenize=False,
-                                     add_generation_prompt=True) for s in states]
+    chats = [tok.apply_chat_template([{"role": "user", "content": writer_prompt(s["prompt"], v)}], tokenize=False,
+                                     add_generation_prompt=True) for v in args.variants for s in states]
     model = AutoModelForCausalLM.from_pretrained(args.model, dtype=getattr(torch, args.dtype)).to(args.device).eval()
 
     def write(m) -> List[str]:
@@ -136,12 +146,13 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
         model.set_adapter(name)
         raw[name] = write(model.eval())
     table = {}
+    raw = {f"{name}/{v}": texts[k * len(states): (k + 1) * len(states)] for name, texts in raw.items() for k, v in enumerate(args.variants)}
     for name, texts in raw.items():
         notes = [read_note(t) for t in texts]
         table[name] = {"valid": float(np.mean([n is not None for n in notes])), **score_notes([offset_of(n) for n in notes], states)}
         print(name, json.dumps({k: round(v, 3) for k, v in table[name].items()}), flush=True)
         print("   ", " | ".join(repr(n) for n in notes[:8]), flush=True)
-    (out / "write_hint.json").write_text(json.dumps({"task": TASK, "table": table, "raw": raw, "seconds": time.time() - t0}, indent=1))
+    (out / "write_hint.json").write_text(json.dumps({"tasks": {v: writer_prompt(states[0]["prompt"], v)[-600:] for v in args.variants}, "table": table, "raw": raw, "seconds": time.time() - t0}, indent=1))
     print(f"{time.time() - t0:.0f} s", flush=True)
 
 
