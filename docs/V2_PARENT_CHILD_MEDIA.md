@@ -238,7 +238,7 @@ problem described above, and structured generation removes it. The content is th
 direction**, for the base model, the adapter and both founders. The adapter's are birth greetings ("Your little hero").
 The prompt asks only for "a short note that your child will read" and gives no hint that food is the useful topic.
 
-## Teaching pilot: can the agents learn to act on a message? (GPU; rule written before the gate 0b result)
+## Teaching pilot: can the agents learn to act on a message? (GPU; rule written before the gate 0b result; run 2026-12-26: notes passed, marks did not)
 
 Runs only if `follow` for "there is food 2 cells north of you." is below 0.25 on the 1-epoch adapter.
 `analysis/step4_teach_receiver.py` continues that adapter on 6,000 examples (35% notes, 15% map marks, 15% messages that
@@ -253,6 +253,27 @@ Then gate 0b is repeated with the same 50 probe states. Its sentences are not in
 
 This tests reading only. It teaches trust in any message, true or not, so a later experiment must show that lineages can
 still learn to ignore bad ones. It says nothing about whether parents can write useful notes.
+
+### Result (2026-12-26): notes teachable, marks not
+
+`follow` on the same 50 probe states (47 for marks), with sentences that were not in training:
+
+| Model | food note | "go north." | symbols | marks |
+|---|---|---|---|---|
+| Before (1-epoch adapter) | −0.003 [−0.005, −0.000] | −0.007 [−0.012, −0.001] | 0.003 [0.001, 0.005] | 0.001 [−0.002, 0.004] |
+| **After the lesson** | **0.989 [0.987, 0.990]** | 0.989 [0.987, 0.991] | 0.016 [0.013, 0.019] | 0.007 [0.003, 0.011] |
+| Founder 0 around it | 0.699 [0.679, 0.720] | 0.690 [0.660, 0.717] | 0.003 [−0.000, 0.006] | 0.009 [0.005, 0.014] |
+| Founder 1 around it | 0.854 [0.839, 0.870] | 0.927 [0.914, 0.940] | 0.010 [0.006, 0.013] | 0.002 [−0.002, 0.006] |
+
+- **Notes: passed** (0.989 against a rule of 0.5 with the interval above 0.25). On held-out examples accuracy went from
+  0.205 to 0.976 (n = 210). Training took 1,290 s on an L4.
+- **Marks: not passed.** Held-out accuracy 0.200 to 0.244 (n = 90).
+- **No side effects by the rule:** accuracy without a message 0.900 to 0.905 (n = 210). Outside the rule: accuracy when a
+  message should be ignored fell from 0.911 to 0.867 (n = 90, 4 examples).
+- Symbols moved by 0.016, not exactly zero as the rule expected. The note effect is about 60 times larger.
+- In the two founders tested, founder variation (sigma 0.02) alone lowers note-following to 0.70 and 0.85. So founders differ in how far they trust a
+  note, which selection could act on, and Phase A's power should use about 0.7–0.85, not 0.99.
+- Weights: `MyDrive/agent-research-runs/20261226_step4_gates/bc_adapter_msg` (safetensors SHA-256 starts eb696674dc3064be).
 
 ## Writing check: asked directly, can a parent write a true food note? (GPU, exploratory; rule written before the run)
 
@@ -270,6 +291,7 @@ food in view, greedy decoding, for the base model, the 1-epoch adapter and the t
 
 | Model | names a place | `exact` | chance | gain, 95% interval | `first_step` | chance |
 |---|---|---|---|---|---|---|
+| Base model | 0.94 | 0.19 | 0.188 | [−0.071, +0.081] | 0.52 | 0.526 |
 | 1-epoch adapter | 0.94 | 0.17 | 0.171 | [−0.070, +0.074] | 0.48 | 0.482 |
 | Taught adapter | 0.95 | 0.09 | 0.089 | [−0.051, +0.061] | 0.24 | 0.267 |
 
@@ -281,3 +303,31 @@ map. That also fits two earlier results: they walk toward visible food little mo
 prompt only ("Food on your map, nearest first: 2 north, 1 east; ..."): once with the task above (`list`), once with gate
 0c's open task (`free_list`). If `exact` is at least 0.5 with the list, reading the map is the only obstacle, and Phase A
 can let parents write from a list of what they saw. `free_list` shows whether they pass food on without being asked.
+
+**Result (2026-12-26): with the list, passed.**
+
+| Model | names a place | `exact` | chance | gain, 95% interval | `first_step` | chance |
+|---|---|---|---|---|---|---|
+| Base model | 0.99 | 0.56 | 0.133 | [+0.335, +0.522] | 0.72 | 0.448 |
+| 1-epoch adapter | 0.99 | **0.60** | 0.132 | [+0.369, +0.565] | 0.73 | 0.436 |
+| Taught adapter | 0.99 | **0.65** | 0.150 | [+0.408, +0.594] | 0.81 | 0.444 |
+
+- Reading the map is the main obstacle. Parents can pass on a place they are given in words.
+- With the open task (`free_list`), **no note of any model names a place** (0 of 300), although the food is listed. Parents
+  do not volunteer it.
+- Most misses are a form error. If the nearest food lies straight in one direction, parents still fill in both parts
+  ("1 south, 1 east" for food 1 south): `exact` is 0.54 there (72 states) and 0.93 where both parts are needed (28 states),
+  for the taught adapter. The form should let them copy one listed item.
+
+## What this changes for Phase A
+
+1. Start from the taught adapter. Without the lesson, no medium steers a child, so every arm would equal "none".
+2. Run **notes** first. Marks need map reading the agents do not have; symbols have no meaning yet; teaching data did not
+   beat shuffled examples.
+3. List what the parent saw, in words, **in the writing prompt only**. Children keep the Phase 3 prompt. Making children
+   better map readers would remove most of the need for a message (gate 0a: the map-reading child gained nothing).
+4. Ask for food explicitly, and say so in the write-up: this tests whether a requested message helps and is inherited, not
+   whether parents talk on their own. Volunteering stays a Phase B question.
+5. Rehearse on CPU before spending GPU time. Gate 0a's power assumed a note that is always true and lists everything the
+   parent saw. These notes name one place and are right about 65% of the time, so the number of runs has to be worked
+   out again with those two facts in the simulation.
