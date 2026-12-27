@@ -19,6 +19,6 @@ one() {
 export -f one
 n=0
 for s in $SEEDS; do  # start the first engines a little apart, so each finds its share of memory free
-  echo "$s $(( n < JOBS ? n * 40 : 0 ))"; n=$((n + 1))
+  echo "$s $(( n < JOBS ? n * ${STAGGER:-75} : 0 ))"; n=$((n + 1))
 done | xargs -P "$JOBS" -L 1 bash -c 'sleep "$1"; one "$0"'
 echo "BATCH ENDED"
