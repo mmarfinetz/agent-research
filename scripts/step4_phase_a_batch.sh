@@ -11,7 +11,7 @@ one() {
   "$PY" analysis/step4_phase_a.py --seed "$1" --steps "$STEPS" --variant "$VARIANT" --gpu-mem "$MEM" --out "$d" > "$d.log" 2>&1 < /dev/null
   if [[ -f "$d/run_summary.json" ]]; then
     echo "$(date -u +%H:%M:%S) seed $1 done: $(tr -d '\n' < "$d/run_summary.json" | cut -c1-420)"
-    [[ -n "${DEST:-}" ]] && mkdir -p "$DEST" && rsync -a --exclude=adapters "$d" "$d.log" "$DEST/" && echo "  copied seed $1"
+    [[ -n "${DEST:-}" ]] && rm -rf "$d/adapters" && mkdir -p "$DEST" && cp -r "$d" "$d.log" "$DEST/" && echo "  copied seed $1"
   else
     echo "$(date -u +%H:%M:%S) seed $1 FAILED, last lines:"; tail -n 15 "$d.log"
   fi
