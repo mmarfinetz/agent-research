@@ -15,7 +15,7 @@ fi
 DRIVE="${DRIVE:-/content/drive/MyDrive}"; RUNS="$DRIVE/agent-research-runs"
 STAMP="${STAMP:-$(date -u +%Y%m%dT%H%M%SZ)_$(git rev-parse --short HEAD)_phaseA}"; DEST="$RUNS/$STAMP"
 export PY="${PY:-$PWD/.venv-llm/bin/python}"
-JOBS="${JOBS:-4}"; ADAPTER=runs/llm_gpu/bc_adapter_msg; ADAPTER_SHA="${ADAPTER_SHA:-eb696674dc3064be1dfc}"
+JOBS="${JOBS:-3}"; ADAPTER=runs/llm_gpu/bc_adapter_msg; ADAPTER_SHA="${ADAPTER_SHA:-eb696674dc3064be1dfc}"
 say() { echo "$(date -u +%H:%M:%S) $*"; [[ -d "$DEST" ]] && echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) $*" >> "$DEST/status.txt"; return 0; }
 release() {  # only after the logs are on Drive
   [[ -d "$DEST" ]] && cp /tmp/session.log "$DEST/" && sync

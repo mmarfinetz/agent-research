@@ -418,3 +418,56 @@ Code: `analysis/step4_phase_a.py` (a layer over `agents.runner`; with notes off 
 - It tests whether a requested note helps the child that gets it. It does not test whether parents talk on their own, nor
   whether the habit is inherited.
 
+## Phase A result (2026-12-26): notes pass
+
+Session `20261227T013557Z_b734351` on a Colab A100, all output on Drive in `agent-research-runs/`. Code: commit b734351.
+
+**Note form.** For the taught adapter, greedy, 100 states: `list` 0.63, `copy` 0.52, `copy_last` **0.69** (base model with
+`copy_last`: 0.89). Between 0.65 and 0.90, so by the rule: `copy_last` and 12 runs. Sampled at temperature 1 it is 0.44, so
+notes stay greedy.
+
+In the runs themselves parents were asked for 2,086 notes: 65% named a listed place; 18% copied only half of one ("1 north"
+for food 1 north, 1 east), which still points the right way at first; 15% named no place, mostly "food: none." although food
+was listed; 2% named another wrong place.
+
+**Survival to age 100**, 12 runs (seeds 4000-4011), 1,569 of 2,221 scored births eligible:
+
+| | no note | another parent's note | own parent's note |
+|---|---|---|---|
+| Alive at 100 | 0.237 (n = 552) | 0.314 (n = 487) | **0.487** (n = 530) |
+
+| Contrast | Points, 95% interval | Runs above zero | Arms shuffled, one-sided p |
+|---|---|---|---|
+| own − none | **+23.5 [+14.9, +32.0]** | 9 of 10 | 0.0005 |
+| own − shuffled | **+19.6 [+10.9, +28.2]** | 9 of 9 | 0.0005 |
+| shuffled − none | +6.5 [+0.6, +12.4] | 7 of 9 | 0.015 |
+
+Both intervals the rule names are above zero, so **Phase A passes for notes**. In the rehearsal, the settings around these
+notes (accuracy 0.65 to 0.93, follow 0.70 to 0.85) gave +14.9 to +23.1 and +10.3 to +15.2.
+
+**Reported with it.** 76.0% of births got a written note; 76.6% of notes named food that was there. In the nine full runs a
+move took the note's step 66-93% of the time.
+
+**Checks.**
+- A second program, written separately, gives the same outcome, arm and eligibility for all 2,221 births.
+- Only the nine runs that lasted: +26.1 [+18.4, +33.8] and +19.6 [+10.9, +28.2].
+- All births, eligible or not: +18.5 [+7.1, +29.9] and +13.4 [+2.9, +23.9].
+- Resampling the 29 founder families instead of runs: [+17.8, +33.0] and [+11.8, +23.9].
+
+**What makes a note useful is that it is true** (descriptive; truth was not randomized). A place that held food in the
+parent's view at birth goes with survival 0.539 for own notes and 0.516 for another parent's; a place without food with
+0.326 and 0.265; no note with 0.237. Another parent's note names a place with food 20% of the time, an own note 76%.
+
+Children with their own parent's note went on to have 1.65 offspring on average, against 1.01 and 0.57 (births with a full
+possible lifetime inside the run; n = 504, 440, 520).
+
+**Limits.**
+- The parent is asked for the food and shown a list of it in words. It does not decide to communicate, and it cannot read
+  its own map.
+- Children were taught to follow notes. The result is about whether notes help, not about how trust in them arises.
+- Three of 12 lineages (4001, 4004, 4006) died out within 340 steps; none of the eight Phase 3 lineages did. With these
+  numbers that can be chance, but the starting agent and the missing copied memory both changed too.
+- Children of all arms share one world, so the "none" group also suffers from the others' success.
+- Two runs (4007, 4008) failed to start their engine while four ran side by side, before any step. The cause was not logged;
+  GPU memory is the likely one. Both were then run alone, from the start, with the same seeds.
+
