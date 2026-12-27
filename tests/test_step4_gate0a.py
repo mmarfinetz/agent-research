@@ -185,5 +185,52 @@ class TestRuns(unittest.TestCase):
             self.assertNotEqual(base, g.run(env, (arm,), 2, horizon=400)["lineage"], arm)
 
 
+class TestTextNotes(unittest.TestCase):
+    """The rehearsal's notes: one place, written after birth, directions kept up to date."""
+
+    TABLE = {"bins": [], "cdf": [[np.cumsum([.25, .25, .25, .25] + [0] * 8)], [np.cumsum([0, 0, 0, 0, 1] + [0] * 7)]], "reproduce": 1.0}
+
+    def note(self, **kw):
+        return {"source": "view", "accuracy": 1.0, **kw}
+
+    def test_writing(self):
+        geo, food = g.Geometry(6, 2), [False] * 36
+        rng = np.random.RandomState(0)
+        self.assertIsNone(g.write_note(14, food, [INF] * 36, 0, geo, "view", 1.0, rng))
+        food[14] = food[2] = food[15] = food[35] = True  # own cell, two rows north, one east, far away
+        self.assertEqual(g.write_note(14, food, [INF] * 36, 0, geo, "view", 1.0, rng), 15)
+        wrong = {g.write_note(14, food, [INF] * 36, 0, geo, "view", 0.0, rng) for _ in range(300)}
+        self.assertTrue(all(not food[d] and d != 14 and max(abs(d // 6 - 2), abs(d % 6 - 2)) <= 2 for d in wrong))
+        self.assertGreater(len(wrong), 15)
+        known = [INF] * 36
+        known[35], known[0] = 3, 9
+        self.assertEqual(g.write_note(14, food, known, 5, geo, "episode", 1.0, rng), 35)  # cell 0 is believed empty until 9
+        share = np.mean([g.write_note(14, food, known, 0, geo, "view", 0.65, rng) == 15 for _ in range(4000)])
+        self.assertAlmostEqual(share, 0.65, delta=0.03)
+
+    def test_moved_place(self):
+        self.assertEqual(g.moved_place(14, 6, 15, 21), 20)
+        self.assertIsNone(g.moved_place(0, 6, 7, 1))
+
+    def test_no_note_arm_changes_nothing(self):
+        env = g.load_env_config("c134")
+        a = g.run(env, ("none",), 3, horizon=600, measured=self.TABLE)
+        b = g.run(env, ("none",), 3, horizon=600, measured=self.TABLE, text_note=self.note())
+        self.assertGreater(len(a["children"]), 20)
+        self.assertEqual(a["lineage"], b["lineage"])
+
+    def test_true_notes_are_true_and_followers_arrive(self):
+        env = g.load_env_config("c134")
+        rows = g.run(env, g.RUN_TYPES["A3"], 4, horizon=1200, measured=self.TABLE, text_note=self.note())["children"]
+        got = [r for r in rows if r["arm"] == "own" and r["has_note"]]
+        self.assertGreater(len(got), 10)
+        self.assertTrue(all(r["note_true"] and r["note_given"] for r in got))
+        self.assertFalse(any(r["note_given"] for r in rows if r["arm"] == "none"))
+        lived = [r for r in got if r["death_step"] < 0 or r["death_step"] - r["birth_step"] > 12]
+        lived = [r for r in lived if r["episode_left"] > 12]
+        self.assertGreater(np.mean([0 <= r["reached"] <= 12 for r in lived]), 0.8)  # detours: food underfoot is eaten first
+        self.assertTrue(all(r["has_donor"] and r["note_given"] for r in rows if r["arm"] == "shuffled_rel" and r["has_donor"]))
+
+
 if __name__ == "__main__":
     unittest.main()

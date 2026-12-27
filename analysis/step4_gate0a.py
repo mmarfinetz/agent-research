@@ -35,6 +35,7 @@ RUN_TYPES = {
     "R2": ("none", "own", "shuffled_rel", "shuffled_abs"),
     "R3": ("none", "oracle8", "live"),
     "baseline": ("none",),
+    "A3": ("none", "own", "shuffled_rel"),
 }
 CONFIGS = {"c134": "configs/v2_1r3_calibrated_teacher.yaml", "c044": "configs/v2_2_llm_lora_smoke_c044.yaml"}
 
@@ -165,10 +166,35 @@ def shift(message: Sequence[float], size: int, dx: int, dy: int, dt: int) -> Lis
     return out
 
 
+def write_note(cell: int, food: Sequence[bool], known: Sequence[float], now: int, geo: Geometry, source: str,
+               accuracy: float, rng: np.random.RandomState) -> Optional[int]:
+    """The cell a parent standing on ``cell`` names: its nearest listed food, or (1 - ``accuracy``) a random other cell of
+    its view without food. None if its list is empty. ``source``: "view" or "episode" (see the design document)."""
+    if source == "view":
+        listed = [d for _, _, _, d in geo.window[cell] if food[d] and d != cell]
+    elif source == "episode":
+        listed = sorted((d for d, avail in enumerate(known) if avail <= now and d != cell), key=lambda d: geo.all[cell][d])
+    else:
+        raise ValueError(source)
+    wrong = [d for _, _, _, d in geo.window[cell] if not food[d] and d != cell]
+    slip, pick = rng.random_sample(), rng.random_sample()  # always two draws, so arms and settings stay comparable
+    if not listed:
+        return None
+    return wrong[int(pick * len(wrong))] if slip >= accuracy and wrong else listed[0]
+
+
+def moved_place(place: int, size: int, from_cell: int, to_cell: int) -> Optional[int]:
+    """The place with the same offset from ``to_cell``. None if that is outside the world."""
+    x = place // size - from_cell // size + to_cell // size
+    y = place % size - from_cell % size + to_cell % size
+    return x * size + y if 0 <= x < size and 0 <= y < size else None
+
+
 def run(env_config: Mapping[str, object], arms: Sequence[str], seed: int, horizon: int = 2000,
         planner: bool = False, only_when_blind: bool = False, wander: bool = False,
         measured: Optional[Mapping[str, object]] = None, follow: float = 1.0, note_steps: Optional[int] = None,
-        parent_sight: str = "window", scope: str = "all", literal: bool = False) -> Dict[str, object]:
+        parent_sight: str = "window", scope: str = "all", literal: bool = False,
+        text_note: Optional[Mapping[str, object]] = None) -> Dict[str, object]:
     """One lineage run. Returns per-child rows and the lineage table.
 
     Exploratory options, off in the pre-registered runs: ``only_when_blind`` (see :func:`choose`); ``wander``: every
@@ -177,7 +203,10 @@ def run(env_config: Mapping[str, object], arms: Sequence[str], seed: int, horizo
     child acts on its message with probability ``follow`` per step; ``note_steps``: messages are forgotten after this
     many steps; ``parent_sight`` "cell": parents know only the cells they stood on; ``scope`` "unseen" / "seen": the
     message keeps only cells outside / inside the child's own window at birth; ``literal``: the child reads "2 cells
-    north" from wherever it stands now, as an agent that is not told its position must, and never corrects the message.
+    north" from wherever it stands now, as an agent that is not told its position must, and never corrects the message;
+    ``text_note`` (``source``, ``accuracy``, ``once``): messages are single places that a parent writes after each birth
+    (see :func:`write_note`), with directions kept up to date and no word on whether food is there; ``once``: the note ends
+    when the child first reaches the place.
     """
     env = QuietWorld(seed=seed, **dict(env_config))
     env.reset(seed=seed)
@@ -189,6 +218,8 @@ def run(env_config: Mapping[str, object], arms: Sequence[str], seed: int, horizo
     arm_rng, wrong_rng = np.random.RandomState([seed, 11]), np.random.RandomState([seed, 12])
     wander_rng, follow_rng = np.random.RandomState([seed, 13]), np.random.RandomState([seed, 14])
     own_cell = Geometry(size, 0)
+    note_rng = np.random.RandomState([seed, 15])
+    place: Dict[int, int] = {}  # text notes: the cell each child's note names
     headings: Dict[int, int] = {}
 
     # The policy puts 1 - SIGNAL_PROB on its action and the rest uniformly on the signals.
@@ -217,7 +248,7 @@ def run(env_config: Mapping[str, object], arms: Sequence[str], seed: int, horizo
                     table[uid] = [INF] * n_cells
             for uid in seen:
                 seen[uid] = [False] * n_cells
-            recent = []
+            recent, place = [], {}
         done = False
         while not done and steps < horizon:
             live = env.live_slots()
@@ -249,6 +280,14 @@ def run(env_config: Mapping[str, object], arms: Sequence[str], seed: int, horizo
                     if literal:
                         known = shift(known, size, cell // size - row["born_cell"] // size,
                                       cell % size - row["born_cell"] % size, 0)
+                if uid in place:
+                    if cell == place[uid]:
+                        row["reached"] = min(row["reached"], age) if row["reached"] >= 0 else age
+                        if text_note.get("once"):
+                            del place[uid]
+                    else:
+                        known = [INF] * n_cells
+                        known[place[uid]] = now
                 if planner:
                     # what an agent has seen itself overrides a message about the same cell
                     known = own[uid] if known is None else [o if o != INF else k for o, k in zip(own[uid], known)]
@@ -310,6 +349,20 @@ def run(env_config: Mapping[str, object], arms: Sequence[str], seed: int, horizo
                 elif arm == "shuffled_rel" and donor:
                     message = shift(donor["known"], size, cell // size - donor["cell"] // size,
                                     cell % size - donor["cell"] % size, t - donor["now"])
+                named = given = None
+                if text_note is not None:
+                    message = None
+                    slot_of = {env.agents[s].uid: s for s in env.live_slots()}
+                    pos = env.agents[slot_of[parent]].position if parent in slot_of else event["position"]
+                    p_cell = pos[0] * size + pos[1]
+                    named = write_note(p_cell, env.food_active.ravel().tolist(), own[parent], t, geo,
+                                       str(text_note["source"]), float(text_note["accuracy"]), note_rng)
+                    fits = [(b, moved_place(b["named"], size, b["p_cell"], p_cell)) for b in donors if b["named"] is not None]
+                    fits = [q for _, q in fits if q is not None and q != p_cell]
+                    given = {"own": named, "shuffled_rel": fits[-1] if fits else None}.get(arm)
+                    donor = donor if fits else None
+                    if given is not None:
+                        place[uid] = given
                 window = {d for _, _, _, d in geo.window[cell]}
                 if message is not None:
                     if scope != "all":
@@ -327,9 +380,11 @@ def run(env_config: Mapping[str, object], arms: Sequence[str], seed: int, horizo
                     "parent_knows_unseen": sum(1 for d in range(n_cells) if d not in window and own[parent][d] != INF),
                     "sites_unseen": sum(1 for d in range(n_cells) if d not in window and real[d] != INF),
                     "steps50": 0, "blind50": 0, "food50": 0, "idle50": 0, "near50": 0, "away20": 0, "born_cell": cell,
+                    "has_note": named is not None, "note_true": named is not None and real[named] <= t, "reached": -1,
+                    "note_given": given is not None,
                 }
                 recent.append({"parent": parent, "family": family[uid], "step": born, "now": t, "cell": cell,
-                               "known": list(own[parent])})
+                               "known": list(own[parent]), "named": named, "p_cell": p_cell if text_note is not None else None})
             steps += 1
         if not env.live_slots() or steps >= horizon:
             break

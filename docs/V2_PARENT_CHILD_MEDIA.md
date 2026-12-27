@@ -331,3 +331,37 @@ can let parents write from a list of what they saw. `free_list` shows whether th
 5. Rehearse on CPU before spending GPU time. Gate 0a's power assumed a note that is always true and lists everything the
    parent saw. These notes name one place and are right about 65% of the time, so the number of runs has to be worked
    out again with those two facts in the simulation.
+
+## Rehearsal of Phase A with realistic notes (CPU; rules written before any run)
+
+Gate 0a's message was a complete, always true map with regrowth times. The notes measured on 2026-12-26 are much smaller.
+This rehearsal asks: **with notes as good as the real ones, does a parent's note still help its child, and how many runs
+does Phase A need?**
+
+`analysis/step4_gate0a.py`, option `text_note`. Same world (c134_r00), measured child, outcome (survival to age 100),
+intervals and power method as before.
+
+- **Writing.** After every birth the parent writes one place as an offset from its own cell. Its list is the food in its
+  5x5 view at that moment (`source` "view") or every site it has seen this episode and believes to hold food ("episode").
+  It names the nearest listed place with probability `accuracy`, otherwise a random cell of its view without food. An
+  empty list gives no note.
+- **Reading.** At every step the program re-writes the directions from the child's current cell. On the named cell the note
+  is hidden, and it returns when the child leaves. So the child is never told whether food is there. A new episode ends
+  the note. A child with no food underfoot that would move or forage takes the note's step with probability `follow`.
+- **Arms**, drawn at birth with equal chance: `own`; `shuffled` (the same kind of note from the latest other parent in the
+  last 50 steps whose place, read from this parent's cell, lies inside the world); `none`.
+- **Analysed births:** those where the parent has a note and a donor exists. Both are fixed before the arm is drawn.
+
+**Main setting:** view, accuracy 0.65 (measured, taught adapter), follow 0.70 (the lower of the two founders).
+Variants: accuracy 0.93 (measured where the form fits) and 1.0; follow 0.50 and 0.85; source "episode" at both accuracies;
+and a note that ends the first time the child reaches the place.
+
+**Decision rule.** Phase A needs own above none **and** own above shuffled, each with a 95% interval above zero. Take the
+smallest number of runs out of 3, 5, 8, 12, 16 and 20 at which both hold in at least 80% of resampled experiments (40
+simulated runs per setting, seeds 3000–3039, births scaled to the LLM runs' 281 per run).
+
+- If the main setting needs at most 8 runs: go ahead with that number.
+- If only a variant with better notes does: fix that first, then go ahead.
+- If no variant does: notes are not worth GPU time in this world; propose a change to the world.
+
+The false-positive rate of the interval is checked by shuffling arm labels within runs.
