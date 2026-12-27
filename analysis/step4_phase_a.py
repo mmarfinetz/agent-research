@@ -223,6 +223,7 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     ap.add_argument("--out", required=True)
     ap.add_argument("--founder-base", default="runs/llm_gpu/bc_adapter_msg")
     ap.add_argument("--steps", type=int, default=2000)
+    ap.add_argument("--gpu-mem", type=float, default=None, help="share of GPU memory for this run's engine, to run several side by side")
     ap.add_argument("--variant", default=NOTE_DEFAULTS["variant"])
     ap.add_argument("--temperature", type=float, default=NOTE_DEFAULTS["temperature"])
     args = ap.parse_args(argv)
@@ -232,6 +233,8 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
         return
     out.mkdir(parents=True, exist_ok=True)
     config = build_config(args.seed, str(out), args.founder_base, args.steps, {"variant": args.variant, "temperature": args.temperature})
+    if args.gpu_mem is not None:
+        config["policy"]["kwargs"]["backend_kwargs"]["gpu_memory_utilization"] = args.gpu_mem
     (out / "config.json").write_text(json.dumps(config, indent=2))
     runner = NoteRunner(config, output_dir=out)
     try:
