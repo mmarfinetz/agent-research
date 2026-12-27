@@ -36,15 +36,21 @@ AXIS = {"north": (-1, 0), "south": (1, 0), "west": (0, -1), "east": (0, 1)}
 
 
 FREE = 'Write a short note that your child will read. Reply with JSON only: {"note": "<text>"}'  # gate 0c's wording
-VARIANTS = {"map": (TASK, False), "list": (TASK, True), "free_list": (FREE, True)}  # task text, food also listed in words
+COPY = ('Write a short note that tells your child where food is. Copy exactly one item from the list, word for word. '
+        'Reply with JSON only: {"note": "food: <one item from the list>."}')
+COPY_LAST = ('Write a short note that tells your child where food is. Copy exactly one of these items, word for word: {items}. '
+             'Reply with JSON only: {"note": "food: <the item>."}')  # the list stands next to the question instead
+VARIANTS = {"map": (TASK, False), "list": (TASK, True), "free_list": (FREE, True), "copy": (COPY, True),
+            "copy_last": (COPY_LAST, False)}  # task text, food also listed in words under the map
 
 
-def writer_prompt(state_prompt: str, variant: str = "map") -> str:
+def writer_prompt(state_prompt: str, variant: str = "map", cells: Optional[Set[Tuple[int, int]]] = None) -> str:
+    """``cells``: the food to list, as (rows south, columns east). Default: every F on the prompt's own map."""
     task, listed = VARIANTS[variant]
-    seen = ""
-    if listed:
-        cells = sorted(food_cells(state_prompt), key=lambda c: (abs(c[0]) + abs(c[1]), c))
-        seen = "\nFood on your map, nearest first: " + "; ".join(words(*c)["w"] for c in cells) + "."
+    cells = food_cells(state_prompt) if cells is None else cells
+    items = "; ".join(words(*c)["w"] for c in sorted(cells, key=lambda c: (abs(c[0]) + abs(c[1]), c)))
+    seen = f"\nFood on your map, nearest first: {items}." if listed else ""
+    task = task.replace("{items}", items)
     return state_prompt.split("Legal actions:")[0].rstrip() + seen + "\n\nYou have just produced an offspring next to you. " + task
 
 
@@ -104,6 +110,7 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     ap.add_argument("--states", default=str(ROOT / "analysis/llm_probe_c134/states.json"))
     ap.add_argument("--out", default=str(ROOT / "runs/step4_write_hint"))
     ap.add_argument("--variants", nargs="*", default=["map"], choices=list(VARIANTS))
+    ap.add_argument("--sample", action="store_true", help="draw notes at temperature 1, as in a lineage run, not greedily")
     ap.add_argument("--n", type=int, default=100)
     ap.add_argument("--batch", type=int, default=20)
     ap.add_argument("--device", default="cuda")
@@ -126,13 +133,16 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
                                      add_generation_prompt=True) for v in args.variants for s in states]
     model = AutoModelForCausalLM.from_pretrained(args.model, dtype=getattr(torch, args.dtype)).to(args.device).eval()
 
+    how = {"do_sample": True, "temperature": 1.0, "top_p": 1.0, "top_k": 0} if args.sample else {
+        "do_sample": False, "temperature": None, "top_p": None, "top_k": None}
+
     def write(m) -> List[str]:
         torch.manual_seed(0)
         texts: List[str] = []
         for i in range(0, len(chats), args.batch):
             x = tok(chats[i: i + args.batch], return_tensors="pt", padding=True, add_special_tokens=False).to(args.device)
             with torch.no_grad():
-                y = m.generate(**x, max_new_tokens=64, do_sample=False, temperature=None, top_p=None, top_k=None,
+                y = m.generate(**x, max_new_tokens=64, **how,
                                pad_token_id=tok.pad_token_id)
             texts += tok.batch_decode(y[:, x["input_ids"].shape[1]:], skip_special_tokens=True)
         return texts

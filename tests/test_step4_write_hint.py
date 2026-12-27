@@ -50,6 +50,14 @@ class TestScoring(unittest.TestCase):
             self.assertEqual({h.offset_of(part) for part in line.split("; ")}, h.food_cells(s["prompt"]) - {(0, 0)})
         self.assertNotIn("nearest first", h.writer_prompt(STATES[0]["prompt"], "map"))
 
+    def test_copying_any_listed_item_makes_a_true_note(self):
+        for s in STATES:
+            for variant, start, end in (("copy", "nearest first: ", ".\n"), ("copy_last", "word for word: ", ". Reply")):
+                p = h.writer_prompt(s["prompt"], variant)
+                items = p.split(start)[1].split(end)[0].split("; ")
+                self.assertNotIn("{items}", p)
+                self.assertEqual({h.offset_of(h.read_note(json.dumps({"note": f"food: {i}."}))) for i in items}, h.food_cells(s["prompt"]))
+
 
 @unittest.skipUnless(HAS_LLM, "needs torch, transformers and peft")
 class TestTiny(unittest.TestCase):
@@ -58,7 +66,7 @@ class TestTiny(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
             make_tiny(tmp)
-            h.main(["--model", str(tmp / "model"), "--adapters", f"e1={tmp / 'e1'}", f"msg={tmp / 'e1'}", "--n", "4", "--batch", "3", "--variants", "map", "list", "free_list",
+            h.main(["--model", str(tmp / "model"), "--adapters", f"e1={tmp / 'e1'}", f"msg={tmp / 'e1'}", "--n", "4", "--batch", "3", "--sample", "--variants", *h.VARIANTS,
                     "--device", "cpu", "--dtype", "float32", "--out", str(tmp / "out")])
             d = json.loads((tmp / "out/write_hint.json").read_text())
             self.assertEqual(set(d["raw"]), {f"{m}/{v}" for m in ("base", "e1", "msg") for v in h.VARIANTS})

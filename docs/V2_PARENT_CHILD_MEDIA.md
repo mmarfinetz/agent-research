@@ -332,7 +332,7 @@ can let parents write from a list of what they saw. `free_list` shows whether th
    parent saw. These notes name one place and are right about 65% of the time, so the number of runs has to be worked
    out again with those two facts in the simulation.
 
-## Rehearsal of Phase A with realistic notes (CPU; rules written before any run)
+## Rehearsal of Phase A with realistic notes (CPU, 2026-12-26; rules written before any run)
 
 Gate 0a's message was a complete, always true map with regrowth times. The notes measured on 2026-12-26 are much smaller.
 This rehearsal asks: **with notes as good as the real ones, does a parent's note still help its child, and how many runs
@@ -365,3 +365,56 @@ simulated runs per setting, seeds 3000–3039, births scaled to the LLM runs' 28
 - If no variant does: notes are not worth GPU time in this world; propose a change to the world.
 
 The false-positive rate of the interval is checked by shuffling arm labels within runs.
+
+### Result
+
+Points of survival to age 100, 95% intervals over 40 simulated runs, and the share of resampled experiments in which own
+beats **both** none and shuffled:
+
+| Setting | own − none | own − shuffled | 3 runs | 5 | 8 | 12 |
+|---|---|---|---|---|---|---|
+| **Main:** view, accuracy 0.65, follow 0.70 | +14.9 [+12.5, +17.2] | +10.3 [+7.9, +12.7] | 0.31 | 0.51 | 0.72 | **0.87** |
+| Accuracy 0.93 | +19.3 [+16.6, +22.0] | +13.3 [+11.1, +15.5] | 0.51 | 0.75 | **0.93** | 0.98 |
+| Accuracy 1.0 | +21.3 [+19.6, +23.0] | +14.8 [+12.5, +17.1] | 0.62 | 0.82 | 0.94 | 0.99 |
+| Follow 0.50 | +9.9 [+8.0, +11.7] | +5.0 [+2.9, +7.1] | 0.11 | 0.18 | 0.28 | 0.41 |
+| Follow 0.85 | +18.1 [+16.0, +20.3] | +11.7 [+9.6, +13.8] | 0.45 | 0.69 | 0.89 | 0.96 |
+| Follow 0.85, accuracy 0.93 | +23.1 [+20.5, +25.7] | +15.2 [+12.8, +17.6] | 0.63 | 0.85 | 0.97 | 1.00 |
+| Lists all it has seen, 0.65 | +13.1 [+10.5, +15.6] | +7.4 [+5.2, +9.6] | 0.22 | 0.36 | 0.56 | 0.73 |
+| Lists all it has seen, 0.93 | +16.6 [+14.4, +18.7] | +11.8 [+9.7, +14.0] | 0.52 | 0.72 | 0.88 | 0.97 |
+| Ends on arrival, 0.65 | +1.6 [−0.7, +3.9] | +1.5 [−0.3, +3.3] | 0.01 | 0.02 | 0.02 | 0.03 |
+| Ends on arrival, 0.93 | +1.8 [−0.5, +4.0] | +1.2 [−1.1, +3.5] | 0.02 | 0.02 | 0.02 | 0.02 |
+
+- **By the rule:** the main setting needs 12 runs, more than 8. With accuracy 0.93, 8 runs are enough. So fix the note
+  form first, then run Phase A with 8 runs.
+- **The note must stay after the child arrives.** 99% of children reach the named place, half of them within 3 steps. A
+  note that ends there is worth nothing measurable. What helps is a place to keep coming back to, where food regrows.
+- The parent's current view is as good a source as everything it has seen, whose list is partly out of date (only 55% of
+  those notes name food that is there, at accuracy 0.93).
+- Another parent's note also helps a little (+4.6 in the main setting), so own − none alone would not show that the
+  parent's knowledge matters.
+- Of the main setting's births, 79% can be analysed. False-positive rate of the interval with labels shuffled:
+  0.014–0.022 for 3 to 20 runs, below the nominal 0.025. A second calculation, stratified by run with arms shuffled within
+  runs, gives +14.8 and +10.3 for the main setting.
+
+Limits: the child is still the measured stand-in; follow and accuracy are constant, not inherited; children in different
+arms share one world and its food, so "none" is also lowered by the others' success (0.277 in the main setting, against
+0.304 where notes do nothing).
+
+## Phase A: how it will be run (written before any Phase A run)
+
+Code: `analysis/step4_phase_a.py` (a layer over `agents.runner`; with notes off the run is step-for-step the ordinary one),
+`analysis/step4_phase_a_report.py`, `notebooks/colab_step4_phase_a.ipynb`.
+
+- **Notes only.** The Phase 3 configuration with these changes: taught founders (`bc_adapter_msg`, founder sigma 0.02),
+  `memory_inheritance: none`, notes on, seeds 4000 and up. 2,000 steps per run.
+- Writing, reading, arms and analysed births as in the rehearsal's main setting. The list is the food in the parent's view,
+  shown only while it writes. A note that names no place, or one outside the world, is no note.
+- **Note form first.** The parent copies one listed item (`copy`, or `copy_last` with the list next to the question). Use
+  the form with the higher `exact` for the taught adapter, greedy. At 0.90 or more: **8 runs**. From 0.65 to 0.90: 12 runs.
+  Below 0.65: stop.
+- **Phase A passes for notes** if own is above none **and** own is above shuffled in survival to 100, each with its 95%
+  interval above zero. Reported with it: the share of notes that name food, how often a move takes the note's step, and a
+  shuffle test of the arms within runs.
+- It tests whether a requested note helps the child that gets it. It does not test whether parents talk on their own, nor
+  whether the habit is inherited.
+
